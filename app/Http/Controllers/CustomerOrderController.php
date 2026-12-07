@@ -8,9 +8,13 @@ use App\Models\Menu;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\StoreSetting;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class CustomerOrderController extends Controller
@@ -32,12 +36,9 @@ class CustomerOrderController extends Controller
         // Check if store traffic is paused by manager
         $isOrderPaused = StoreSetting::isOrderPaused();
 
-        // Fetch categories with available menu items
+        // Fetch active categories for filter pills
         $categories = Category::where('is_active', true)
             ->orderBy('sort_order')
-            ->with(['activeMenus' => function ($query) {
-                $query->orderBy('sort_order')->orderBy('name');
-            }])
             ->get();
 
         // Active category filter
@@ -62,9 +63,9 @@ class CustomerOrderController extends Controller
         $menus = $query->orderBy('sort_order')->orderBy('name')->get();
 
         // Signature / Favorite menu item for visual hierarchy break
-        $signatureMenu = Menu::where('is_available', true)
-            ->where('is_favorite', true)
-            ->first();
+        $signatureMenu = ($activeCategorySlug === 'all' && $searchKeyword === '')
+            ? $menus->firstWhere('is_favorite', true)
+            : Menu::where('is_available', true)->where('is_favorite', true)->first();
 
         // Cart items from session
         $cart = session('cart', []);
@@ -75,13 +76,17 @@ class CustomerOrderController extends Controller
             $cartCount += $item['quantity'];
         }
 
-        // Active pending or preparing order in session
+        // Active pending or preparing order in session (today only; resets on new day)
         $activeOrderCode = session('active_order_code');
         $activeOrder = null;
         if ($activeOrderCode) {
-            $activeOrder = Order::where('order_code', $activeOrderCode)
+            $activeOrder = Order::today()
+                ->where('order_code', $activeOrderCode)
                 ->whereIn('status', [Order::STATUS_PENDING_PAYMENT, Order::STATUS_PAID, Order::STATUS_PREPARING])
                 ->first();
+            if (!$activeOrder) {
+                session()->forget('active_order_code');
+            }
         }
 
         return view('customer.catalog', compact(
@@ -203,12 +208,14 @@ class CustomerOrderController extends Controller
         if (empty($cart)) {
             $activeOrderCode = session('active_order_code');
             if ($activeOrderCode) {
-                $activeOrder = Order::where('order_code', $activeOrderCode)
+                $activeOrder = Order::today()
+                    ->where('order_code', $activeOrderCode)
                     ->whereIn('status', [Order::STATUS_PENDING_PAYMENT, Order::STATUS_PAID, Order::STATUS_PREPARING])
                     ->first();
                 if ($activeOrder) {
                     return redirect()->route('customer.track', ['orderCode' => $activeOrder->order_code]);
                 }
+                session()->forget('active_order_code');
             }
             return redirect()->route('customer.catalog')->with('error', 'Keranjang Anda masih kosong. Silakan pilih menu terlebih dahulu.');
         }
@@ -231,70 +238,104 @@ class CustomerOrderController extends Controller
 
     public function storeOrder(Request $request): RedirectResponse
     {
-        $cart = session('cart', []);
-        if (empty($cart)) {
-            return redirect()->route('customer.catalog')->with('error', 'Keranjang belanja kosong.');
-        }
-
-        if (StoreSetting::isOrderPaused()) {
-            return redirect()->route('customer.catalog')->with('error', 'Pemesanan baru dijeda sementara.');
-        }
-
         $validated = $request->validate([
             'customer_name' => 'nullable|string|max:100',
             'payment_method' => 'required|in:qris,cash,transfer,debit',
             'order_notes' => 'nullable|string|max:300',
+            '_idempotency_key' => 'nullable|string|max:64',
         ]);
 
-        $tableNumber = session('table_number', '01');
-
-        $totalAmount = 0;
-        foreach ($cart as $item) {
-            $totalAmount += $item['price'] * $item['quantity'];
+        $idempotencyKey = $validated['_idempotency_key'] ?? null;
+        if ($idempotencyKey && ($existing = Order::where('idempotency_key', $idempotencyKey)->first())) {
+            session()->forget('cart');
+            session(['active_order_code' => $existing->order_code]);
+            return redirect()->route('customer.track', ['orderCode' => $existing->order_code])
+                ->with('success', 'Pesanan Anda berhasil dikirim! Silakan selesaikan pembayaran.');
         }
 
-        // Generate unique order code: ORD-YYYYMMDD-XXXX
-        $orderCode = 'ORD-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -4));
+        $lockKey = 'order_submit:' . ($idempotencyKey ?: $request->session()->getId());
 
-        $customerName = trim($validated['customer_name'] ?? '');
+        try {
+            $result = Cache::lock($lockKey, 10)->block(5, function () use ($validated, $idempotencyKey) {
+                if ($idempotencyKey && ($existing = Order::where('idempotency_key', $idempotencyKey)->first())) {
+                    return ['order' => $existing, 'duplicate' => true];
+                }
 
-        $order = Order::create([
-            'order_code' => $orderCode,
-            'table_number' => $tableNumber,
-            'customer_name' => $customerName !== '' ? $customerName : 'Pelanggan Meja ' . $tableNumber,
-            'status' => Order::STATUS_PENDING_PAYMENT,
-            'paid_at' => null,
-            'payment_method' => $validated['payment_method'],
-            'total_amount' => $totalAmount,
-            'notes' => $validated['order_notes'] ?? null,
-            'customer_paid_at' => null,
-        ]);
+                $cart = session('cart', []);
+                if (empty($cart)) {
+                    $activeCode = session('active_order_code');
+                    if ($activeCode && ($active = Order::today()->where('order_code', $activeCode)->first())) {
+                        return ['order' => $active, 'duplicate' => true];
+                    }
+                    return ['error_redirect' => route('customer.catalog'), 'error' => 'Keranjang belanja kosong.'];
+                }
 
-        foreach ($cart as $item) {
-            OrderItem::create([
-                'order_id' => $order->id,
-                'menu_id' => $item['menu_id'],
-                'menu_name' => $item['name'],
-                'price' => $item['price'],
-                'quantity' => $item['quantity'],
-                'spicy_level' => $item['spicy_level'] ?? 0,
-                'notes' => $item['notes'] ?? null,
-                'subtotal' => $item['price'] * $item['quantity'],
-            ]);
+                if (StoreSetting::isOrderPaused()) {
+                    return ['error_redirect' => route('customer.catalog'), 'error' => 'Pemesanan baru dijeda sementara.'];
+                }
+
+                $tableNumber = session('table_number', '01');
+                $totalAmount = 0;
+                foreach ($cart as $item) {
+                    $totalAmount += $item['price'] * $item['quantity'];
+                }
+
+                $customerName = trim($validated['customer_name'] ?? '');
+
+                $order = DB::transaction(function () use ($validated, $idempotencyKey, $tableNumber, $customerName, $totalAmount, $cart) {
+                    $order = Order::create([
+                        'order_code' => Order::generateOrderCode(),
+                        'idempotency_key' => $idempotencyKey,
+                        'table_number' => $tableNumber,
+                        'customer_name' => $customerName !== '' ? $customerName : 'Pelanggan Meja ' . $tableNumber,
+                        'status' => Order::STATUS_PENDING_PAYMENT,
+                        'paid_at' => null,
+                        'payment_method' => $validated['payment_method'],
+                        'total_amount' => $totalAmount,
+                        'notes' => $validated['order_notes'] ?? null,
+                        'customer_paid_at' => null,
+                    ]);
+
+                    foreach ($cart as $item) {
+                        OrderItem::create([
+                            'order_id' => $order->id,
+                            'menu_id' => $item['menu_id'],
+                            'menu_name' => $item['name'],
+                            'price' => $item['price'],
+                            'quantity' => $item['quantity'],
+                            'spicy_level' => $item['spicy_level'] ?? 0,
+                            'notes' => $item['notes'] ?? null,
+                            'subtotal' => $item['price'] * $item['quantity'],
+                        ]);
+                    }
+
+                    return $order;
+                });
+
+                session()->forget('cart');
+                session(['active_order_code' => $order->order_code]);
+
+                return ['order' => $order, 'duplicate' => false];
+            });
+        } catch (QueryException $e) {
+            if ($idempotencyKey && ($existing = Order::where('idempotency_key', $idempotencyKey)->first())) {
+                session()->forget('cart');
+                session(['active_order_code' => $existing->order_code]);
+                return redirect()->route('customer.track', ['orderCode' => $existing->order_code])
+                    ->with('success', 'Pesanan Anda berhasil dikirim! Silakan selesaikan pembayaran.');
+            }
+            throw $e;
+        } catch (LockTimeoutException) {
+            return back()->with('error', 'Pesanan sedang diproses, silakan tunggu sebentar.');
         }
 
-        // Clear session cart and remember active order
-        session()->forget('cart');
-        session(['active_order_code' => $orderCode]);
+        if (isset($result['error_redirect'])) {
+            return redirect($result['error_redirect'])->with('error', $result['error']);
+        }
 
-        return redirect()->route('customer.track', ['orderCode' => $orderCode])
+        $order = $result['order'];
+        return redirect()->route('customer.track', ['orderCode' => $order->order_code])
             ->with('success', 'Pesanan Anda berhasil dikirim! Silakan selesaikan pembayaran.');
-    }
-
-    public function receipt(string $orderCode): View
-    {
-        $order = Order::with('items')->where('order_code', $orderCode)->firstOrFail();
-        return view('customer.receipt', compact('order'));
     }
 
     public function track(string $orderCode): View
@@ -319,31 +360,39 @@ class CustomerOrderController extends Controller
 
     public function simulateCustomerPay(string $orderCode): RedirectResponse
     {
-        $order = Order::where('order_code', $orderCode)->firstOrFail();
+        return DB::transaction(function () use ($orderCode) {
+            $order = Order::where('order_code', $orderCode)->lockForUpdate()->firstOrFail();
 
-        if ($order->status !== Order::STATUS_PENDING_PAYMENT) {
-            return back()->with('info', "Pesanan {$order->order_code} sudah berstatus {$order->status_label}.");
-        }
+            if ($order->status !== Order::STATUS_PENDING_PAYMENT) {
+                return back()->with('info', "Pesanan {$order->order_code} sudah berstatus {$order->status_label}.");
+            }
 
-        $order->update(['customer_paid_at' => now()]);
+            if ($order->customer_paid_at !== null) {
+                return back()->with('info', 'Konfirmasi pembayaran sudah tercatat sebelumnya. Menunggu verifikasi staf kasir.');
+            }
 
-        return back()->with('info', 'Konfirmasi pembayaran telah dikirim ke Kasir. Menunggu verifikasi staf kasir.');
+            $order->update(['customer_paid_at' => now()]);
+
+            return back()->with('info', 'Konfirmasi pembayaran telah dikirim ke Kasir. Menunggu verifikasi staf kasir.');
+        });
     }
 
     public function cancelOrder(string $orderCode): RedirectResponse
     {
-        $order = Order::where('order_code', $orderCode)->firstOrFail();
+        return DB::transaction(function () use ($orderCode) {
+            $order = Order::where('order_code', $orderCode)->lockForUpdate()->firstOrFail();
 
-        if ($order->status === Order::STATUS_PENDING_PAYMENT) {
-            $order->update([
-                'status' => Order::STATUS_CANCELLED,
-                'notes' => trim($order->notes . ' [Dibatalkan oleh pelanggan]'),
-            ]);
-            session()->forget(['active_order_code', 'cart']);
-            return redirect()->route('customer.catalog')->with('info', "Pesanan {$order->order_code} berhasil dibatalkan.");
-        }
+            if ($order->status === Order::STATUS_PENDING_PAYMENT) {
+                $order->update([
+                    'status' => Order::STATUS_CANCELLED,
+                    'notes' => trim($order->notes . ' [Dibatalkan oleh pelanggan]'),
+                ]);
+                session()->forget(['active_order_code', 'cart']);
+                return redirect()->route('customer.catalog')->with('info', "Pesanan {$order->order_code} berhasil dibatalkan.");
+            }
 
-        return back()->with('error', 'Pesanan yang sudah diproses tidak dapat dibatalkan.');
+            return back()->with('error', 'Pesanan yang sudah diproses tidak dapat dibatalkan.');
+        });
     }
 }
 

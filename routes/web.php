@@ -42,6 +42,8 @@ Route::prefix('cashier')->name('cashier.')->middleware(['auth', 'role:cashier,ma
     Route::post('/order/{id}/status', [CashierController::class, 'updateStatus'])->name('updateStatus');
     Route::post('/order/{id}/reject', [CashierController::class, 'rejectOrder'])->name('rejectOrder');
     Route::get('/poll', [CashierController::class, 'pollPending'])->name('pollPending');
+    Route::get('/order-alerts', [CashierController::class, 'orderAlerts'])->name('orderAlerts');
+    Route::post('/tables/{tableNumber}/clear', [CashierController::class, 'clearTable'])->name('tables.clear');
     Route::get('/scan', [CashierController::class, 'scanPage'])->name('scan');
     Route::get('/scan/lookup', [CashierController::class, 'scanLookup'])->name('scan.lookup');
 });
@@ -68,12 +70,14 @@ Route::prefix('manager')->name('manager.')->middleware(['auth', 'role:manager'])
     // Tables & QR Code Generator
     Route::get('/tables', [ManagerController::class, 'tablesIndex'])->name('tables.index');
     Route::post('/tables', [ManagerController::class, 'tableStore'])->name('tables.store');
+    Route::post('/tables/clear-time', [ManagerController::class, 'updateTableClearTime'])->name('tables.updateClearTime');
     Route::delete('/tables/{id}', [ManagerController::class, 'tableDestroy'])->name('tables.destroy');
     Route::post('/tables/mass-generate', [ManagerController::class, 'massGenerateTables'])->name('tables.massGenerate');
     Route::get('/tables/print-qrs', [ManagerController::class, 'printQRs'])->name('tables.printQRs');
 
     // Financial Reports
     Route::get('/reports', [ManagerController::class, 'reports'])->name('reports.index');
+    Route::get('/reports/download', [ManagerController::class, 'downloadReport'])->name('reports.download');
     // Manager monitor cashier with manager header
     Route::get('/cashier/monitor', [ManagerController::class, 'monitorCashier'])->name('cashier.monitor');
 });

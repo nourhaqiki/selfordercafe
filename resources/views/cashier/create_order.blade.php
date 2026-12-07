@@ -38,6 +38,7 @@
 
     <form action="{{ route('cashier.order.store') }}" method="POST" id="cashier-order-form">
         @csrf
+        <input type="hidden" name="_idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
 

@@ -1,6 +1,7 @@
 @extends('layouts.app')
 
 @section('content')
+@php $orderAlerts = \App\Models\Order::overdueAlerts(); @endphp
 <div class="min-h-screen bg-stone-100 flex flex-col">
 
     {{-- Manager Header --}}
@@ -63,6 +64,8 @@
                         <span class="hidden md:inline">Mode Meja</span>
                     </a>
 
+                    @include('partials.order-alerts-bell')
+
                     <form action="{{ route('logout') }}" method="POST">
                         @csrf
                         <button
@@ -110,6 +113,7 @@
 
     {{-- Manager Body --}}
     <main class="flex-1 max-w-screen-2xl w-full mx-auto p-3 sm:p-4 lg:p-6 xl:p-8">
+        @include('partials.order-alerts')
         @yield('manager-content')
     </main>
 </div>

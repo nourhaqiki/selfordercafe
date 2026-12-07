@@ -467,4 +467,477 @@ class CafeSelfOrderTest extends TestCase
 
         $menu->delete();
     }
+
+    public function test_cashier_and_manager_receive_3_minute_paid_and_15_minute_kitchen_delay_alerts(): void
+    {
+        $cashier = $this->cashierUser();
+        $manager = $this->managerUser();
+
+        // Within threshold: should NOT trigger alerts
+        $freshPaid = Order::create([
+            'order_code' => 'ORD-FRESH-PAID-' . uniqid(),
+            'table_number' => '11',
+            'customer_name' => 'Fresh Paid',
+            'status' => Order::STATUS_PAID,
+            'payment_method' => 'cash',
+            'total_amount' => 15000,
+            'paid_at' => now()->subMinutes(2),
+        ]);
+
+        $freshPreparing = Order::create([
+            'order_code' => 'ORD-FRESH-PREP-' . uniqid(),
+            'table_number' => '12',
+            'customer_name' => 'Fresh Prep',
+            'status' => Order::STATUS_PREPARING,
+            'payment_method' => 'cash',
+            'total_amount' => 15000,
+            'paid_at' => now()->subMinutes(12),
+            'preparing_at' => now()->subMinutes(10),
+        ]);
+
+        // Overdue: paid >= 3 min not cooked, and preparing >= 15 min not delivered
+        $overduePaid = Order::create([
+            'order_code' => 'ORD-LATE-PAID-' . uniqid(),
+            'table_number' => '13',
+            'customer_name' => 'Late Paid',
+            'status' => Order::STATUS_PAID,
+            'payment_method' => 'qris',
+            'total_amount' => 25000,
+            'paid_at' => now()->subMinutes(4),
+        ]);
+
+        $overduePreparing = Order::create([
+            'order_code' => 'ORD-LATE-PREP-' . uniqid(),
+            'table_number' => '14',
+            'customer_name' => 'Late Prep',
+            'status' => Order::STATUS_PREPARING,
+            'payment_method' => 'cash',
+            'total_amount' => 30000,
+            'paid_at' => now()->subMinutes(20),
+            'preparing_at' => now()->subMinutes(16),
+        ]);
+
+        try {
+            // Both cashier (user kantin) and manager see both overdue alerts via API and portal pages
+            foreach ([$cashier, $manager] as $staff) {
+                $json = $this->actingAs($staff)->getJson('/cashier/order-alerts')->assertOk();
+                $codes = collect($json->json('alerts'))->pluck('order_code')->all();
+
+                $this->assertContains($overduePaid->order_code, $codes);
+                $this->assertContains($overduePreparing->order_code, $codes);
+                $this->assertNotContains($freshPaid->order_code, $codes);
+                $this->assertNotContains($freshPreparing->order_code, $codes);
+            }
+
+            $this->actingAs($cashier)->get('/cashier')
+                ->assertOk()
+                ->assertSee('order-alerts-popup')
+                ->assertSee('order-alerts-bell-btn')
+                ->assertSee('order-alerts-badge')
+                ->assertSee('order-bell-ring')
+                ->assertSee('order-alerts-dropdown')
+                ->assertSee($overduePaid->order_code)
+                ->assertSee($overduePreparing->order_code);
+
+            $this->actingAs($manager)->get('/manager')
+                ->assertOk()
+                ->assertSee('order-alerts-popup')
+                ->assertSee('order-alerts-bell-btn')
+                ->assertSee('order-alerts-badge')
+                ->assertSee('order-bell-ring')
+                ->assertSee('order-alerts-dropdown')
+                ->assertSee($overduePaid->order_code)
+                ->assertSee($overduePreparing->order_code);
+
+            // Moving paid order to PREPARING sets preparing_at and clears 3-min alert
+            $this->actingAs($cashier)->post("/cashier/order/{$overduePaid->id}/status", [
+                'status' => Order::STATUS_PREPARING,
+            ])->assertRedirect();
+            $overduePaid->refresh();
+            $this->assertNotNull($overduePaid->preparing_at);
+
+            // Moving preparing order to COMPLETED clears 15-min alert
+            $this->actingAs($cashier)->post("/cashier/order/{$overduePreparing->id}/status", [
+                'status' => Order::STATUS_COMPLETED,
+            ])->assertRedirect();
+
+            $afterCodes = collect(
+                $this->actingAs($manager)->getJson('/cashier/order-alerts')->assertOk()->json('alerts')
+            )->pluck('order_code')->all();
+
+            $this->assertNotContains($overduePaid->order_code, $afterCodes);
+            $this->assertNotContains($overduePreparing->order_code, $afterCodes);
+        } finally {
+            Order::whereIn('id', [
+                $freshPaid->id,
+                $freshPreparing->id,
+                $overduePaid->id,
+                $overduePreparing->id,
+            ])->delete();
+        }
+    }
+
+    public function test_completed_order_occupies_table_for_configured_minutes_and_can_be_cleared_manually(): void
+    {
+        $cashier = $this->cashierUser();
+        $manager = $this->managerUser();
+        $previousSetting = StoreSetting::get('table_clear_minutes');
+
+        // Reset to default 45 min
+        StoreSetting::where('key', 'table_clear_minutes')->delete();
+        $this->assertEquals(45, StoreSetting::tableClearMinutes());
+
+        $recentCompleted = Order::create([
+            'order_code' => 'ORD-TBL-RECENT-' . uniqid(),
+            'table_number' => '15',
+            'customer_name' => 'Recent Diner',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'cash',
+            'total_amount' => 25000,
+            'paid_at' => now()->subMinutes(35),
+            'preparing_at' => now()->subMinutes(30),
+            'completed_at' => now()->subMinutes(20),
+        ]);
+
+        $expiredCompleted = Order::create([
+            'order_code' => 'ORD-TBL-EXPIRED-' . uniqid(),
+            'table_number' => '16',
+            'customer_name' => 'Expired Diner',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'cash',
+            'total_amount' => 25000,
+            'paid_at' => now()->subMinutes(60),
+            'preparing_at' => now()->subMinutes(55),
+            'completed_at' => now()->subMinutes(46),
+        ]);
+
+        $manualByManager = Order::create([
+            'order_code' => 'ORD-TBL-MGR-' . uniqid(),
+            'table_number' => '17',
+            'customer_name' => 'Manager Clear Diner',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'qris',
+            'total_amount' => 30000,
+            'paid_at' => now()->subMinutes(20),
+            'preparing_at' => now()->subMinutes(15),
+            'completed_at' => now()->subMinutes(5),
+        ]);
+
+        try {
+            // 20m after completed -> still occupied; 46m after completed -> auto-cleared
+            $occupied = CafeTable::occupiedTableNumbers();
+            $this->assertContains('15', $occupied);
+            $this->assertContains('17', $occupied);
+            $this->assertNotContains('16', $occupied);
+
+            $expiredCompleted->refresh();
+            $this->assertNotNull($expiredCompleted->table_cleared_at);
+
+            // Cashier clears table 15 manually
+            $this->actingAs($cashier)->post('/cashier/tables/15/clear')->assertRedirect();
+            $recentCompleted->refresh();
+            $this->assertNotNull($recentCompleted->table_cleared_at);
+            $this->assertNotContains('15', CafeTable::occupiedTableNumbers());
+
+            // Manager clears table 17 manually
+            $this->actingAs($manager)->post('/cashier/tables/17/clear')->assertRedirect();
+            $manualByManager->refresh();
+            $this->assertNotNull($manualByManager->table_cleared_at);
+            $this->assertNotContains('17', CafeTable::occupiedTableNumbers());
+
+            // Manager updates auto-clear duration to 10 minutes
+            $this->actingAs($manager)->post('/manager/tables/clear-time', [
+                'table_clear_minutes' => 10,
+            ])->assertRedirect();
+            $this->assertEquals(10, StoreSetting::tableClearMinutes());
+
+            // New order completed 12 minutes ago is now auto-cleared under the 10-minute setting
+            $shortWindowOrder = Order::create([
+                'order_code' => 'ORD-TBL-SHORT-' . uniqid(),
+                'table_number' => '18',
+                'customer_name' => 'Short Window Diner',
+                'status' => Order::STATUS_COMPLETED,
+                'payment_method' => 'cash',
+                'total_amount' => 20000,
+                'paid_at' => now()->subMinutes(20),
+                'preparing_at' => now()->subMinutes(15),
+                'completed_at' => now()->subMinutes(12),
+            ]);
+
+            $this->assertNotContains('18', CafeTable::occupiedTableNumbers());
+            $shortWindowOrder->refresh();
+            $this->assertNotNull($shortWindowOrder->table_cleared_at);
+            $shortWindowOrder->delete();
+        } finally {
+            Order::whereIn('id', [
+                $recentCompleted->id,
+                $expiredCompleted->id,
+                $manualByManager->id,
+            ])->delete();
+
+            if ($previousSetting !== null) {
+                StoreSetting::set('table_clear_minutes', $previousSetting);
+            } else {
+                StoreSetting::where('key', 'table_clear_minutes')->delete();
+            }
+        }
+    }
+
+    public function test_previous_day_orders_reset_from_daily_ops_and_appear_in_manager_reports(): void
+    {
+        $cashier = $this->cashierUser();
+        $manager = $this->managerUser();
+
+        $yesterday = now()->subDay();
+
+        $yesterdayUnresolved = Order::create([
+            'order_code' => 'ORD-YEST-UNRES-' . uniqid(),
+            'table_number' => '19',
+            'customer_name' => 'Kemarin Belum Selesai',
+            'status' => Order::STATUS_PREPARING,
+            'payment_method' => 'cash',
+            'total_amount' => 22000,
+            'paid_at' => $yesterday,
+            'preparing_at' => $yesterday,
+        ]);
+        $yesterdayUnresolved->forceFill(['created_at' => $yesterday, 'updated_at' => $yesterday])->saveQuietly();
+
+        $yesterdayResolved = Order::create([
+            'order_code' => 'ORD-YEST-DONE-' . uniqid(),
+            'table_number' => '20',
+            'customer_name' => 'Kemarin Selesai',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'qris',
+            'total_amount' => 35000,
+            'paid_at' => $yesterday,
+            'preparing_at' => $yesterday,
+            'completed_at' => $yesterday,
+        ]);
+        $yesterdayResolved->forceFill(['created_at' => $yesterday, 'updated_at' => $yesterday])->saveQuietly();
+
+        try {
+            // Daily operational views, table occupancy, alerts, and customer active session are reset for today
+            $this->actingAs($cashier)->get('/cashier?status=all')
+                ->assertOk()
+                ->assertDontSee($yesterdayUnresolved->order_code)
+                ->assertDontSee($yesterdayResolved->order_code);
+
+            $this->actingAs($manager)->get('/manager/cashier/monitor?status=all')
+                ->assertOk()
+                ->assertDontSee($yesterdayUnresolved->order_code)
+                ->assertDontSee($yesterdayResolved->order_code);
+
+            $alertCodes = collect(
+                $this->actingAs($cashier)->getJson('/cashier/order-alerts')->assertOk()->json('alerts')
+            )->pluck('order_code')->all();
+            $this->assertNotContains($yesterdayUnresolved->order_code, $alertCodes);
+
+            $occupied = \App\Models\CafeTable::occupiedTableNumbers();
+            $this->assertNotContains('19', $occupied);
+            $this->assertNotContains('20', $occupied);
+
+            $this->withSession(['active_order_code' => $yesterdayUnresolved->order_code])
+                ->get('/order')
+                ->assertOk()
+                ->assertDontSee($yesterdayUnresolved->order_code)
+                ->assertSessionMissing('active_order_code');
+
+            // Manager report automatically shows unresolved notice and both resolved & unresolved yesterday orders
+            $this->actingAs($manager)->get('/manager/reports?range=today')
+                ->assertOk()
+                ->assertSee('belum terselesaikan');
+
+            $this->actingAs($manager)->get('/manager/reports?range=yesterday')
+                ->assertOk()
+                ->assertSee($yesterdayUnresolved->order_code)
+                ->assertSee($yesterdayResolved->order_code)
+                ->assertSee('Belum Terselesaikan')
+                ->assertSee('Sudah Terselesaikan');
+        } finally {
+            Order::whereIn('id', [$yesterdayUnresolved->id, $yesterdayResolved->id])->delete();
+        }
+    }
+
+    public function test_manager_can_download_complete_daily_weekly_and_monthly_reports(): void
+    {
+        $manager = $this->managerUser();
+        $cashier = $this->cashierUser();
+        $menu = Menu::first();
+
+        $todayOrder = Order::create([
+            'order_code' => 'ORD-DL-DAY-' . uniqid(),
+            'table_number' => '05',
+            'customer_name' => 'Pelanggan Harian',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'qris',
+            'total_amount' => 25000,
+            'paid_at' => now(),
+            'preparing_at' => now(),
+            'completed_at' => now(),
+        ]);
+        \App\Models\OrderItem::create([
+            'order_id' => $todayOrder->id,
+            'menu_id' => $menu->id,
+            'menu_name' => $menu->name,
+            'price' => 25000,
+            'quantity' => 1,
+            'spicy_level' => 2,
+            'subtotal' => 25000,
+        ]);
+
+        $weekOrder = Order::create([
+            'order_code' => 'ORD-DL-WK-' . uniqid(),
+            'table_number' => '06',
+            'customer_name' => 'Pelanggan Mingguan',
+            'status' => Order::STATUS_PAID,
+            'payment_method' => 'cash',
+            'total_amount' => 30000,
+            'paid_at' => now()->subDays(4),
+        ]);
+        $weekOrder->forceFill(['created_at' => now()->subDays(4), 'updated_at' => now()->subDays(4)])->saveQuietly();
+
+        $monthOrder = Order::create([
+            'order_code' => 'ORD-DL-MO-' . uniqid(),
+            'table_number' => '07',
+            'customer_name' => 'Pelanggan Bulanan',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'transfer',
+            'total_amount' => 45000,
+            'paid_at' => now()->subDays(20),
+            'completed_at' => now()->subDays(20),
+        ]);
+        $monthOrder->forceFill(['created_at' => now()->subDays(20), 'updated_at' => now()->subDays(20)])->saveQuietly();
+
+        try {
+            // Cashier cannot download manager reports
+            $this->actingAs($cashier)->get('/manager/reports/download?range=today')->assertRedirect('/cashier');
+
+            // Daily report
+            $dailyRes = $this->actingAs($manager)->get('/manager/reports/download?range=today');
+            $dailyRes->assertOk();
+            $dailyRes->assertHeader('content-disposition', 'attachment; filename=laporan-harian-' . now()->format('Y-m-d') . '.csv');
+            $dailyCsv = $dailyRes->streamedContent();
+            $this->assertStringContainsString($todayOrder->order_code, $dailyCsv);
+            $this->assertStringContainsString($menu->name, $dailyCsv);
+            $this->assertStringContainsString('Sudah Terselesaikan', $dailyCsv);
+            $this->assertStringNotContainsString($weekOrder->order_code, $dailyCsv);
+
+            // Weekly report includes today + 4 days ago, excludes 20 days ago
+            $weekRes = $this->actingAs($manager)->get('/manager/reports/download?range=week');
+            $weekRes->assertOk();
+            $weekRes->assertHeader('content-disposition', 'attachment; filename=laporan-mingguan-' . now()->format('Y-m-d') . '.csv');
+            $weekCsv = $weekRes->streamedContent();
+            $this->assertStringContainsString($todayOrder->order_code, $weekCsv);
+            $this->assertStringContainsString($weekOrder->order_code, $weekCsv);
+            $this->assertStringContainsString('Belum Terselesaikan', $weekCsv);
+            $this->assertStringNotContainsString($monthOrder->order_code, $weekCsv);
+
+            // Monthly report includes all three
+            $monthRes = $this->actingAs($manager)->get('/manager/reports/download?range=month');
+            $monthRes->assertOk();
+            $monthRes->assertHeader('content-disposition', 'attachment; filename=laporan-bulanan-' . now()->format('Y-m-d') . '.csv');
+            $monthCsv = $monthRes->streamedContent();
+            $this->assertStringContainsString($todayOrder->order_code, $monthCsv);
+            $this->assertStringContainsString($weekOrder->order_code, $monthCsv);
+            $this->assertStringContainsString($monthOrder->order_code, $monthCsv);
+        } finally {
+            $todayOrder->items()->delete();
+            Order::whereIn('id', [$todayOrder->id, $weekOrder->id, $monthOrder->id])->delete();
+        }
+    }
+
+    public function test_double_order_and_double_payment_are_prevented_across_all_transaction_flows(): void
+    {
+        $cashier = $this->cashierUser();
+        $menu = Menu::first();
+        $custKey = 'cust-idem-' . uniqid();
+        $walkinKey = 'walkin-idem-' . uniqid();
+
+        try {
+            // 1. Customer double-submit with same idempotency key creates only 1 order
+            $this->withSession(['table_number' => '05'])
+                ->post('/cart/add', ['menu_id' => $menu->id, 'quantity' => 1])
+                ->assertRedirect();
+
+            $cart = session('cart');
+            $firstCust = $this->withSession(['table_number' => '05', 'cart' => $cart])
+                ->post('/order/submit', [
+                    'customer_name' => 'Anti Double Customer',
+                    'payment_method' => 'qris',
+                    '_idempotency_key' => $custKey,
+                ]);
+            $firstCust->assertRedirect();
+
+            // Even if session still had cart in a race, same idempotency key must NOT create a 2nd order
+            $secondCust = $this->withSession(['table_number' => '05', 'cart' => $cart])
+                ->post('/order/submit', [
+                    'customer_name' => 'Anti Double Customer',
+                    'payment_method' => 'qris',
+                    '_idempotency_key' => $custKey,
+                ]);
+            $secondCust->assertRedirect();
+
+            $this->assertEquals(1, Order::where('idempotency_key', $custKey)->count());
+            $custOrder = Order::where('idempotency_key', $custKey)->firstOrFail();
+
+            // 2. Customer double simulate-pay keeps original customer_paid_at
+            $this->post("/order/simulate-pay/{$custOrder->order_code}")->assertRedirect();
+            $custOrder->refresh();
+            $firstConfirmedAt = $custOrder->customer_paid_at;
+            $this->assertNotNull($firstConfirmedAt);
+
+            $this->travel(5)->seconds();
+            $this->post("/order/simulate-pay/{$custOrder->order_code}")
+                ->assertRedirect()
+                ->assertSessionHas('info');
+            $custOrder->refresh();
+            $this->assertEquals($firstConfirmedAt->timestamp, $custOrder->customer_paid_at->timestamp);
+
+            // 3. Double cashier payment approval succeeds once and blocks second attempt
+            $this->actingAs($cashier)->post("/cashier/order/{$custOrder->id}/approve")
+                ->assertRedirect()
+                ->assertSessionHas('success');
+            $custOrder->refresh();
+            $paidAt = $custOrder->paid_at;
+
+            $this->travel(5)->seconds();
+            $this->actingAs($cashier)->post("/cashier/order/{$custOrder->id}/approve")
+                ->assertRedirect()
+                ->assertSessionHas('error');
+            $custOrder->refresh();
+            $this->assertEquals($paidAt->timestamp, $custOrder->paid_at->timestamp);
+
+            // 4. Rejecting or customer-cancelling an already PAID order is blocked, and invalid transition blocked
+            $this->actingAs($cashier)->post("/cashier/order/{$custOrder->id}/reject")
+                ->assertRedirect()
+                ->assertSessionHas('error');
+            $this->post("/order/cancel/{$custOrder->order_code}")
+                ->assertRedirect()
+                ->assertSessionHas('error');
+            $this->actingAs($cashier)->post("/cashier/order/{$custOrder->id}/status", ['status' => Order::STATUS_COMPLETED])
+                ->assertRedirect()
+                ->assertSessionHas('error');
+            $custOrder->refresh();
+            $this->assertEquals(Order::STATUS_PAID, $custOrder->status);
+
+            // 5. Cashier walk-in double-submit with same idempotency key creates only 1 order
+            $payload = [
+                'table_number' => '02',
+                'customer_name' => 'Anti Double Walkin',
+                'payment_method' => 'cash',
+                '_idempotency_key' => $walkinKey,
+                'items' => [['menu_id' => $menu->id, 'quantity' => 2]],
+            ];
+            $this->actingAs($cashier)->post('/cashier/order/store', $payload)->assertRedirect();
+            $this->actingAs($cashier)->post('/cashier/order/store', $payload)->assertRedirect();
+            $this->assertEquals(1, Order::where('idempotency_key', $walkinKey)->count());
+        } finally {
+            $this->travelBack();
+            $ids = Order::whereIn('idempotency_key', [$custKey, $walkinKey])->pluck('id');
+            if ($ids->isNotEmpty()) {
+                \App\Models\OrderItem::whereIn('order_id', $ids)->delete();
+                Order::whereIn('id', $ids)->delete();
+            }
+        }
+    }
 }

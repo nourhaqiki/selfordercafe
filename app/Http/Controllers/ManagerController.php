@@ -13,6 +13,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ManagerController extends Controller
 {
@@ -42,8 +43,8 @@ class ManagerController extends Controller
             ->limit(5)
             ->get();
 
-        // Recent orders
-        $recentOrders = Order::with('items')->latest()->limit(8)->get();
+        // Recent orders (today only)
+        $recentOrders = Order::with('items')->today()->latest()->limit(8)->get();
 
         return view('manager.dashboard', compact(
             'todayRevenue',
@@ -213,7 +214,20 @@ class ManagerController extends Controller
     public function tablesIndex(): View
     {
         $tables = CafeTable::orderBy('table_number')->get();
-        return view('manager.tables.index', compact('tables'));
+        $occupiedOrders = CafeTable::occupiedOrders();
+        $tableClearMinutes = StoreSetting::tableClearMinutes();
+        return view('manager.tables.index', compact('tables', 'occupiedOrders', 'tableClearMinutes'));
+    }
+
+    public function updateTableClearTime(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'table_clear_minutes' => 'required|integer|min:1|max:300',
+        ]);
+
+        StoreSetting::set('table_clear_minutes', $validated['table_clear_minutes']);
+
+        return back()->with('success', "Waktu pengosongan meja otomatis diatur ke {$validated['table_clear_minutes']} menit setelah makanan disajikan.");
     }
 
     public function tableStore(Request $request): RedirectResponse
@@ -273,9 +287,7 @@ class ManagerController extends Controller
     public function tableDestroy(int $id): RedirectResponse
     {
         $table = CafeTable::findOrFail($id);
-        $hasActiveOrders = Order::where('table_number', $table->table_number)
-            ->whereIn('status', [Order::STATUS_PENDING_PAYMENT, Order::STATUS_PAID, Order::STATUS_PREPARING])
-            ->exists();
+        $hasActiveOrders = in_array($table->table_number, CafeTable::occupiedTableNumbers(), true);
 
         if ($hasActiveOrders) {
             return back()->with('error', "Meja {$table->table_number} tidak dapat dihapus karena masih ada pesanan aktif.");
@@ -293,24 +305,19 @@ class ManagerController extends Controller
         }
         $statusFilter = $request->query('status', session('cashier_status_filter', 'all'));
 
-        $query = Order::with('items')->latest();
+        $query = Order::with('items')->today()->latest();
         if ($statusFilter !== 'all') {
             $query->where('status', $statusFilter);
         }
         $orders = $query->paginate(20)->withQueryString();
 
         $selectedOrderId = $request->query('selected', session('cashier_selected_order_id'));
-        $selectedOrder = $selectedOrderId ? Order::with('items')->find($selectedOrderId) : null;
+        $selectedOrder = $selectedOrderId ? Order::with('items')->today()->find($selectedOrderId) : null;
         if (!$selectedOrder && $orders->isNotEmpty()) {
             $selectedOrder = $orders->first();
         }
 
-        $counts = [
-            'pending'   => Order::where('status', Order::STATUS_PENDING_PAYMENT)->count(),
-            'paid'      => Order::where('status', Order::STATUS_PAID)->count(),
-            'preparing' => Order::where('status', Order::STATUS_PREPARING)->count(),
-            'completed' => Order::where('status', Order::STATUS_COMPLETED)->whereDate('updated_at', Carbon::today())->count(),
-        ];
+        $counts = Order::todayStatusCounts(false);
 
         $todayRevenue = Order::whereIn('status', [Order::STATUS_PAID, Order::STATUS_PREPARING, Order::STATUS_COMPLETED])
             ->whereDate('paid_at', Carbon::today())
@@ -320,31 +327,173 @@ class ManagerController extends Controller
     }
 
 
-    public function reports(Request $request): View
+    private function reportData(string $range): array
     {
-        $range = $request->query('range', 'today');
-        $query = Order::with('items')->whereIn('status', [Order::STATUS_PAID, Order::STATUS_PREPARING, Order::STATUS_COMPLETED]);
+        $today = Carbon::today();
+        $allOrdersQuery = Order::with('items');
 
         if ($range === 'today') {
-            $query->whereDate('paid_at', Carbon::today());
+            $allOrdersQuery->where('created_at', '>=', $today);
+        } elseif ($range === 'yesterday') {
+            $allOrdersQuery->where('created_at', '>=', $today->copy()->subDay())
+                           ->where('created_at', '<', $today);
         } elseif ($range === 'week') {
-            $query->where('paid_at', '>=', Carbon::now()->subDays(7));
+            $allOrdersQuery->where('created_at', '>=', Carbon::now()->subDays(7));
         } elseif ($range === 'month') {
-            $query->where('paid_at', '>=', Carbon::now()->subDays(30));
+            $allOrdersQuery->where('created_at', '>=', Carbon::now()->subDays(30));
         }
 
-        $orders = (clone $query)->latest('paid_at')->paginate(20)->withQueryString();
+        $paidQuery = (clone $allOrdersQuery)->whereIn('status', [
+            Order::STATUS_PAID,
+            Order::STATUS_PREPARING,
+            Order::STATUS_COMPLETED,
+        ]);
 
-        $totalRevenue = (clone $query)->sum('total_amount');
-        $totalTransactions = (clone $query)->count();
-
-        // Breakdown by payment method
-        $paymentBreakdown = (clone $query)
+        $totalRevenue = (float) (clone $paidQuery)->sum('total_amount');
+        $totalTransactions = (clone $paidQuery)->count();
+        $paymentBreakdown = (clone $paidQuery)
             ->selectRaw('payment_method, COUNT(*) as count, SUM(total_amount) as amount')
             ->groupBy('payment_method')
             ->get();
 
-        return view('manager.reports.index', compact('orders', 'totalRevenue', 'totalTransactions', 'paymentBreakdown', 'range'));
+        $completedCount = (clone $allOrdersQuery)->where('status', Order::STATUS_COMPLETED)->count();
+        $unresolvedCount = (clone $allOrdersQuery)->whereIn('status', [
+            Order::STATUS_PENDING_PAYMENT,
+            Order::STATUS_PAID,
+            Order::STATUS_PREPARING,
+        ])->count();
+        $cancelledCount = (clone $allOrdersQuery)->where('status', Order::STATUS_CANCELLED)->count();
+
+        return compact(
+            'allOrdersQuery',
+            'totalRevenue',
+            'totalTransactions',
+            'paymentBreakdown',
+            'completedCount',
+            'unresolvedCount',
+            'cancelledCount'
+        );
+    }
+
+    public function reports(Request $request): View
+    {
+        $range = $request->query('range', 'today');
+        $data = $this->reportData($range);
+
+        $pastUnresolvedCount = Order::where('created_at', '<', Carbon::today())
+            ->whereIn('status', [
+                Order::STATUS_PENDING_PAYMENT,
+                Order::STATUS_PAID,
+                Order::STATUS_PREPARING,
+            ])
+            ->count();
+
+        $orders = (clone $data['allOrdersQuery'])->latest('created_at')->paginate(20)->withQueryString();
+
+        return view('manager.reports.index', [
+            'orders' => $orders,
+            'totalRevenue' => $data['totalRevenue'],
+            'totalTransactions' => $data['totalTransactions'],
+            'paymentBreakdown' => $data['paymentBreakdown'],
+            'range' => $range,
+            'completedCount' => $data['completedCount'],
+            'unresolvedCount' => $data['unresolvedCount'],
+            'pastUnresolvedCount' => $pastUnresolvedCount,
+        ]);
+    }
+
+    public function downloadReport(Request $request): StreamedResponse
+    {
+        $range = $request->query('range', 'today');
+        if (!in_array($range, ['today', 'yesterday', 'week', 'month'], true)) {
+            $range = 'today';
+        }
+
+        $periodLabels = [
+            'today' => ['slug' => 'harian', 'label' => 'Harian (Hari Ini)'],
+            'yesterday' => ['slug' => 'kemarin', 'label' => 'Harian (Kemarin)'],
+            'week' => ['slug' => 'mingguan', 'label' => 'Mingguan (7 Hari Terakhir)'],
+            'month' => ['slug' => 'bulanan', 'label' => 'Bulanan (30 Hari Terakhir)'],
+        ];
+
+        $meta = $periodLabels[$range];
+        $data = $this->reportData($range);
+        $orders = (clone $data['allOrdersQuery'])->latest('created_at')->get();
+        $filename = 'laporan-' . $meta['slug'] . '-' . now()->format('Y-m-d') . '.csv';
+
+        $safeCell = static fn (?string $v): string => $v !== null && preg_match('/^[=+\-@\t\r]/', $v)
+            ? "'" . $v
+            : ($v ?? '');
+
+        return response()->streamDownload(function () use ($meta, $data, $orders, $safeCell) {
+            $out = fopen('php://output', 'w');
+            fwrite($out, "\xEF\xBB\xBF");
+
+            fputcsv($out, ['LAPORAN LENGKAP KOPI & MIE NUSANTARA']);
+            fputcsv($out, ['Periode', $meta['label']]);
+            fputcsv($out, ['Tanggal Unduh', now()->format('d/m/Y H:i')]);
+            fputcsv($out, ['Total Omzet Bersih (Rp)', (int) $data['totalRevenue']]);
+            fputcsv($out, ['Total Transaksi Terbayar', $data['totalTransactions']]);
+            fputcsv($out, ['Rata-Rata Per Pesanan (Rp)', $data['totalTransactions'] > 0 ? (int) round($data['totalRevenue'] / $data['totalTransactions']) : 0]);
+            fputcsv($out, ['Pesanan Sudah Terselesaikan', $data['completedCount']]);
+            fputcsv($out, ['Pesanan Belum Terselesaikan', $data['unresolvedCount']]);
+            fputcsv($out, ['Pesanan Dibatalkan', $data['cancelledCount']]);
+            fputcsv($out, []);
+
+            fputcsv($out, ['RINCIAN KANAL PEMBAYARAN']);
+            fputcsv($out, ['Metode Pembayaran', 'Jumlah Transaksi', 'Total Nominal (Rp)']);
+            foreach ($data['paymentBreakdown'] as $pb) {
+                fputcsv($out, [strtoupper($pb->payment_method), $pb->count, (int) $pb->amount]);
+            }
+            fputcsv($out, []);
+
+            fputcsv($out, ['DETAIL TRANSAKSI & ITEM PESANAN']);
+            fputcsv($out, [
+                'Waktu Pesan',
+                'Kode Tiket',
+                'Meja',
+                'Pelanggan',
+                'Metode Bayar',
+                'Status Sistem',
+                'Status Penyelesaian',
+                'Waktu Bayar',
+                'Waktu Mulai Masak',
+                'Waktu Selesai',
+                'Daftar Menu',
+                'Catatan',
+                'Total (Rp)',
+            ]);
+
+            foreach ($orders as $ord) {
+                $completion = match ($ord->status) {
+                    Order::STATUS_COMPLETED => 'Sudah Terselesaikan',
+                    Order::STATUS_CANCELLED => 'Dibatalkan',
+                    default => 'Belum Terselesaikan',
+                };
+                $itemsText = $ord->items->map(function ($item) {
+                    $spicy = $item->spicy_level > 0 ? " (Level {$item->spicy_level})" : '';
+                    return "{$item->quantity}x {$item->menu_name}{$spicy}";
+                })->implode('; ');
+
+                fputcsv($out, [
+                    $ord->created_at?->format('d/m/Y H:i'),
+                    $ord->order_code,
+                    $ord->table_number,
+                    $safeCell($ord->customer_name),
+                    strtoupper($ord->payment_method),
+                    $ord->status_label,
+                    $completion,
+                    $ord->paid_at?->format('d/m/Y H:i') ?? '-',
+                    $ord->preparing_at?->format('d/m/Y H:i') ?? '-',
+                    $ord->completed_at?->format('d/m/Y H:i') ?? '-',
+                    $safeCell($itemsText),
+                    $safeCell($ord->notes),
+                    (int) $ord->total_amount,
+                ]);
+            }
+
+            fclose($out);
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 }
 

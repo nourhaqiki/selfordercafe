@@ -36,9 +36,4 @@ class User extends Authenticatable
     {
         return $this->role === self::ROLE_MANAGER;
     }
-
-    public function isCashier(): bool
-    {
-        return $this->role === self::ROLE_CASHIER;
-    }
 }

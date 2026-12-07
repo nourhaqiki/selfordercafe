@@ -20,6 +20,23 @@
         </div>
     </div>
 
+    <!-- Auto Table Clear Time Setting -->
+    <div class="p-4 sm:p-5 bg-white rounded-2xl border border-stone-200 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+            <h3 class="text-sm font-bold text-stone-900 uppercase tracking-wider">Waktu Pengosongan Meja Otomatis</h3>
+            <p class="text-xs text-stone-500 mt-0.5">Meja otomatis dikosongkan setelah makanan sampai/selesai disajikan sesuai durasi ini.</p>
+        </div>
+        <form action="{{ route('manager.tables.updateClearTime') }}" method="POST" class="flex items-center gap-2 shrink-0">
+            @csrf
+            <input type="number" name="table_clear_minutes" value="{{ $tableClearMinutes }}" min="1" max="300" required
+                   class="w-20 px-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs text-stone-900 font-bold text-center focus:outline-none focus:ring-2 focus:ring-emerald-700" />
+            <span class="text-xs font-bold text-stone-600">Menit</span>
+            <button type="submit" class="min-h-[40px] px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer">
+                Simpan Waktu
+            </button>
+        </form>
+    </div>
+
     <!-- Forms Grid: Add Single Table & Mass Generator -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
         
@@ -132,16 +149,26 @@
 
         <div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-10 gap-3">
             @forelse($tables as $tbl)
-                <div class="p-3 rounded-xl border border-stone-200 hover:border-emerald-700 bg-stone-50/50 hover:bg-white text-center transition-all group flex flex-col justify-between shadow-2xs">
+                @php $occ = $occupiedOrders->get($tbl->table_number); @endphp
+                <div class="p-3 rounded-xl border {{ $occ ? 'border-amber-300 bg-amber-50/60' : 'border-stone-200 bg-stone-50/50' }} hover:border-emerald-700 hover:bg-white text-center transition-all group flex flex-col justify-between shadow-2xs">
                     <div>
                         <span class="text-[10px] text-stone-400 font-bold uppercase block">MEJA</span>
                         <span class="text-xl font-black text-stone-900 group-hover:text-emerald-700 transition-colors block">
                             {{ $tbl->table_number }}
                         </span>
+                        <span class="inline-block mt-1 px-2 py-0.5 rounded text-[9px] font-extrabold {{ $occ ? 'bg-amber-200 text-amber-900' : 'bg-emerald-100 text-emerald-900' }}">
+                            {{ $occ ? 'TERISI' : 'KOSONG' }}
+                        </span>
                     </div>
 
                     <div class="mt-2 pt-2 border-t border-stone-200/60 flex flex-col gap-1">
                         <span class="text-[10px] text-stone-500">{{ $tbl->capacity }} Kursi</span>
+                        @if($occ)
+                            <form action="{{ route('cashier.tables.clear', $tbl->table_number) }}" method="POST">
+                                @csrf
+                                <button type="submit" class="text-[10px] font-extrabold text-amber-900 hover:underline cursor-pointer">Kosongkan</button>
+                            </form>
+                        @endif
                         <a href="{{ \App\Models\CafeTable::signedOrderUrl($tbl->table_number) }}" 
                            target="_blank" 
                            class="text-[10px] font-bold text-emerald-800 hover:underline">

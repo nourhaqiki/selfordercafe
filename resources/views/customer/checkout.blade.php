@@ -33,6 +33,7 @@
     {{-- Checkout Form --}}
     <form action="{{ route('customer.storeOrder') }}" method="POST">
         @csrf
+        <input type="hidden" name="_idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
 
         {{-- Single Column on Mobile / Two Columns on Desktop --}}
         <div class="flex flex-col lg:grid lg:grid-cols-12 lg:gap-8 gap-4">

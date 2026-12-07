@@ -55,6 +55,33 @@
 
     @yield('content')
 
+    <script>
+        document.addEventListener('submit', function (e) {
+            if (e.defaultPrevented) return;
+            const form = e.target;
+            if (!form || (form.method || 'GET').toUpperCase() !== 'POST' || form.target === '_blank') return;
+            if (form.dataset.submitted === '1') {
+                e.preventDefault();
+                return;
+            }
+            form.dataset.submitted = '1';
+            form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach((btn) => {
+                btn.disabled = true;
+                btn.classList.add('opacity-60', 'cursor-not-allowed');
+            });
+        });
+        window.addEventListener('pageshow', function (e) {
+            if (!e.persisted) return;
+            document.querySelectorAll('form[data-submitted="1"]').forEach((form) => {
+                delete form.dataset.submitted;
+                form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach((btn) => {
+                    btn.disabled = false;
+                    btn.classList.remove('opacity-60', 'cursor-not-allowed');
+                });
+            });
+        });
+    </script>
+
     @stack('scripts')
 </body>
 </html>

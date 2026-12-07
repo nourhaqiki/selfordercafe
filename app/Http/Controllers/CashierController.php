@@ -7,10 +7,15 @@ use App\Models\Category;
 use App\Models\Menu;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\StoreSetting;
 use Carbon\Carbon;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class CashierController extends Controller
@@ -22,7 +27,7 @@ class CashierController extends Controller
         }
         $statusFilter = $request->query('status', session('cashier_status_filter', 'PENDING_PAYMENT'));
 
-        $query = Order::forCashier()->with('items')->latest();
+        $query = Order::forCashier()->today()->with('items')->latest();
 
         if ($statusFilter !== 'all') {
             $query->where('status', $statusFilter);
@@ -36,33 +41,26 @@ class CashierController extends Controller
         $selectedOrderId = $request->query('selected', session('cashier_selected_order_id'));
         $selectedOrder = null;
         if ($selectedOrderId) {
-            $selectedOrder = Order::forCashier()->with('items')->find($selectedOrderId);
+            $selectedOrder = Order::forCashier()->today()->with('items')->find($selectedOrderId);
         }
         if (!$selectedOrder && $orders->isNotEmpty()) {
             $selectedOrder = $orders->first();
         }
 
-        $counts = [
-            'pending' => Order::forCashier()->where('status', Order::STATUS_PENDING_PAYMENT)->count(),
-            'paid' => Order::forCashier()->where('status', Order::STATUS_PAID)->count(),
-            'preparing' => Order::forCashier()->where('status', Order::STATUS_PREPARING)->count(),
-            'completed' => Order::forCashier()->where('status', Order::STATUS_COMPLETED)->whereDate('updated_at', Carbon::today())->count(),
-        ];
+        $counts = Order::todayStatusCounts(true);
 
         $todayRevenue = Order::forCashier()->whereIn('status', [Order::STATUS_PAID, Order::STATUS_PREPARING, Order::STATUS_COMPLETED])
             ->whereDate('paid_at', Carbon::today())
             ->sum('total_amount');
 
-        return view('cashier.index', compact('orders', 'selectedOrder', 'statusFilter', 'counts', 'todayRevenue'));
+        $occupiedOrders = CafeTable::occupiedOrders();
+
+        return view('cashier.index', compact('orders', 'selectedOrder', 'statusFilter', 'counts', 'todayRevenue', 'occupiedOrders'));
     }
 
     public function createOrder(): View
     {
-        $occupiedTables = Order::whereIn('status', [
-            Order::STATUS_PENDING_PAYMENT,
-            Order::STATUS_PAID,
-            Order::STATUS_PREPARING,
-        ])->pluck('table_number')->unique()->toArray();
+        $occupiedTables = CafeTable::occupiedTableNumbers();
 
         $availableTables = CafeTable::where('is_active', true)
             ->whereNotIn('table_number', $occupiedTables)
@@ -94,6 +92,7 @@ class CashierController extends Controller
             'items.*.spicy_level' => 'nullable|integer|min:0|max:50',
             'items.*.notes' => 'nullable|string|max:200',
             'order_notes' => 'nullable|string|max:300',
+            '_idempotency_key' => 'nullable|string|max:64',
         ]);
 
         $orderItemsData = array_filter($validated['items'], fn($item) => ($item['quantity'] ?? 0) > 0);
@@ -101,46 +100,75 @@ class CashierController extends Controller
             return back()->with('error', 'Pilih minimal satu menu pesanan.')->withInput();
         }
 
-        $menuIds = array_column($orderItemsData, 'menu_id');
-        $menus = Menu::whereIn('id', $menuIds)->get()->keyBy('id');
-
-        $totalAmount = 0;
-        foreach ($orderItemsData as $item) {
-            $menu = $menus->get($item['menu_id']);
-            if ($menu) {
-                $totalAmount += $menu->price * $item['quantity'];
-            }
+        $idempotencyKey = $validated['_idempotency_key'] ?? null;
+        if ($idempotencyKey && ($existing = Order::where('idempotency_key', $idempotencyKey)->first())) {
+            session(['cashier_status_filter' => 'PAID', 'cashier_selected_order_id' => $existing->id]);
+            return redirect()->route('cashier.index', ['status' => 'PAID', 'selected' => $existing->id])
+                ->with('success', "Pesanan Walk-in Meja {$existing->table_number} ({$existing->order_code}) sudah tercatat.");
         }
 
-        $orderCode = 'ORD-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -4));
+        $lockKey = 'cashier_order:' . ($idempotencyKey ?: $request->user()->id);
 
-        $order = Order::create([
-            'order_code' => $orderCode,
-            'table_number' => $validated['table_number'],
-            'customer_name' => $validated['customer_name'] ?? 'Pelanggan Kasir Meja ' . $validated['table_number'],
-            'status' => Order::STATUS_PAID,
-            'payment_method' => $validated['payment_method'],
-            'total_amount' => $totalAmount,
-            'notes' => $validated['order_notes'] ?? 'Pesanan langsung di kasir (Walk-in)',
-            'paid_at' => now(),
-            'customer_paid_at' => now(),
-        ]);
+        try {
+            $order = Cache::lock($lockKey, 10)->block(5, function () use ($validated, $orderItemsData, $idempotencyKey) {
+                if ($idempotencyKey && ($existing = Order::where('idempotency_key', $idempotencyKey)->first())) {
+                    return $existing;
+                }
 
-        foreach ($orderItemsData as $item) {
-            $menu = $menus->get($item['menu_id']);
-            if ($menu) {
-                $maxSpicy = $menu->has_spicy_levels ? max(1, (int) ($menu->max_spicy_level ?? 8)) : 0;
-                OrderItem::create([
-                    'order_id' => $order->id,
-                    'menu_id' => $menu->id,
-                    'menu_name' => $menu->name,
-                    'price' => $menu->price,
-                    'quantity' => $item['quantity'],
-                    'spicy_level' => min((int) ($item['spicy_level'] ?? 0), $maxSpicy),
-                    'notes' => $item['notes'] ?? null,
-                    'subtotal' => $menu->price * $item['quantity'],
-                ]);
+                $menuIds = array_column($orderItemsData, 'menu_id');
+                $menus = Menu::whereIn('id', $menuIds)->get()->keyBy('id');
+
+                $totalAmount = 0;
+                foreach ($orderItemsData as $item) {
+                    $menu = $menus->get($item['menu_id']);
+                    if ($menu) {
+                        $totalAmount += $menu->price * $item['quantity'];
+                    }
+                }
+
+                return DB::transaction(function () use ($validated, $orderItemsData, $menus, $totalAmount, $idempotencyKey) {
+                    $order = Order::create([
+                        'order_code' => Order::generateOrderCode(),
+                        'idempotency_key' => $idempotencyKey,
+                        'table_number' => $validated['table_number'],
+                        'customer_name' => $validated['customer_name'] ?? 'Pelanggan Kasir Meja ' . $validated['table_number'],
+                        'status' => Order::STATUS_PAID,
+                        'payment_method' => $validated['payment_method'],
+                        'total_amount' => $totalAmount,
+                        'notes' => $validated['order_notes'] ?? 'Pesanan langsung di kasir (Walk-in)',
+                        'paid_at' => now(),
+                        'customer_paid_at' => now(),
+                    ]);
+
+                    foreach ($orderItemsData as $item) {
+                        $menu = $menus->get($item['menu_id']);
+                        if ($menu) {
+                            $maxSpicy = $menu->has_spicy_levels ? max(1, (int) ($menu->max_spicy_level ?? 8)) : 0;
+                            OrderItem::create([
+                                'order_id' => $order->id,
+                                'menu_id' => $menu->id,
+                                'menu_name' => $menu->name,
+                                'price' => $menu->price,
+                                'quantity' => $item['quantity'],
+                                'spicy_level' => min((int) ($item['spicy_level'] ?? 0), $maxSpicy),
+                                'notes' => $item['notes'] ?? null,
+                                'subtotal' => $menu->price * $item['quantity'],
+                            ]);
+                        }
+                    }
+
+                    return $order;
+                });
+            });
+        } catch (QueryException $e) {
+            if ($idempotencyKey && ($existing = Order::where('idempotency_key', $idempotencyKey)->first())) {
+                session(['cashier_status_filter' => 'PAID', 'cashier_selected_order_id' => $existing->id]);
+                return redirect()->route('cashier.index', ['status' => 'PAID', 'selected' => $existing->id])
+                    ->with('success', "Pesanan Walk-in Meja {$existing->table_number} ({$existing->order_code}) sudah tercatat.");
             }
+            throw $e;
+        } catch (LockTimeoutException) {
+            return back()->with('error', 'Pesanan sedang diproses, silakan periksa antrean.');
         }
 
         session(['cashier_status_filter' => 'PAID', 'cashier_selected_order_id' => $order->id]);
@@ -151,19 +179,21 @@ class CashierController extends Controller
 
     public function approvePayment(int $id): RedirectResponse
     {
-        $order = Order::findOrFail($id);
+        return DB::transaction(function () use ($id) {
+            $order = Order::where('id', $id)->lockForUpdate()->firstOrFail();
 
-        if ($order->status !== Order::STATUS_PENDING_PAYMENT) {
-            return back()->with('error', "Pesanan {$order->order_code} sudah berstatus {$order->status_label}.");
-        }
+            if ($order->status !== Order::STATUS_PENDING_PAYMENT) {
+                return back()->with('error', "Pesanan {$order->order_code} sudah berstatus {$order->status_label}.");
+            }
 
-        $order->update([
-            'status' => Order::STATUS_PAID,
-            'paid_at' => now(),
-            'customer_paid_at' => $order->customer_paid_at ?? now(),
-        ]);
+            $order->update([
+                'status' => Order::STATUS_PAID,
+                'paid_at' => now(),
+                'customer_paid_at' => $order->customer_paid_at ?? now(),
+            ]);
 
-        return back()->with('success', "Pembayaran Meja {$order->table_number} ({$order->order_code}) sebesar {$order->formatted_total} BERHASIL DISETUJUI. Pesanan diteruskan ke dapur.");
+            return back()->with('success', "Pembayaran Meja {$order->table_number} ({$order->order_code}) sebesar {$order->formatted_total} BERHASIL DISETUJUI. Pesanan diteruskan ke dapur.");
+        });
     }
 
     public function updateStatus(Request $request, int $id): RedirectResponse
@@ -172,33 +202,57 @@ class CashierController extends Controller
             'status' => 'required|in:PAID,PREPARING,COMPLETED,CANCELLED',
         ]);
 
-        $order = Order::findOrFail($id);
-        $newStatus = $validated['status'];
+        return DB::transaction(function () use ($id, $validated) {
+            $order = Order::where('id', $id)->lockForUpdate()->firstOrFail();
+            $newStatus = $validated['status'];
 
-        $updateData = ['status' => $newStatus];
+            $allowed = match ($order->status) {
+                Order::STATUS_PENDING_PAYMENT => [Order::STATUS_PAID, Order::STATUS_CANCELLED],
+                Order::STATUS_PAID => [Order::STATUS_PREPARING],
+                Order::STATUS_PREPARING => [Order::STATUS_COMPLETED],
+                default => [],
+            };
 
-        if ($newStatus === Order::STATUS_COMPLETED && !$order->completed_at) {
-            $updateData['completed_at'] = now();
-        }
+            if (!in_array($newStatus, $allowed, true)) {
+                return back()->with('error', "Pesanan {$order->order_code} sudah berstatus {$order->status_label}.");
+            }
 
-        if ($newStatus === Order::STATUS_PAID && !$order->paid_at) {
-            $updateData['paid_at'] = now();
-        }
+            $updateData = ['status' => $newStatus];
 
-        $order->update($updateData);
+            if ($newStatus === Order::STATUS_PREPARING && !$order->preparing_at) {
+                $updateData['preparing_at'] = now();
+            }
 
-        return back()->with('success', "Status pesanan {$order->order_code} diperbarui menjadi {$order->status_label}.");
+            if ($newStatus === Order::STATUS_COMPLETED && !$order->completed_at) {
+                $updateData['completed_at'] = now();
+            }
+
+            if ($newStatus === Order::STATUS_PAID && !$order->paid_at) {
+                $updateData['paid_at'] = now();
+            }
+
+            $order->update($updateData);
+
+            return back()->with('success', "Status pesanan {$order->order_code} diperbarui menjadi {$order->status_label}.");
+        });
     }
 
     public function rejectOrder(Request $request, int $id): RedirectResponse
     {
-        $order = Order::findOrFail($id);
-        $order->update([
-            'status' => Order::STATUS_CANCELLED,
-            'notes' => trim($order->notes . ' [Dibatalkan oleh kasir: ' . ($request->input('reason', 'Verifikasi pembayaran gagal') . ']')),
-        ]);
+        return DB::transaction(function () use ($request, $id) {
+            $order = Order::where('id', $id)->lockForUpdate()->firstOrFail();
 
-        return back()->with('warning', "Pesanan {$order->order_code} telah dibatalkan.");
+            if ($order->status !== Order::STATUS_PENDING_PAYMENT) {
+                return back()->with('error', "Pesanan {$order->order_code} sudah berstatus {$order->status_label} dan tidak dapat dibatalkan.");
+            }
+
+            $order->update([
+                'status' => Order::STATUS_CANCELLED,
+                'notes' => trim($order->notes . ' [Dibatalkan oleh kasir: ' . ($request->input('reason', 'Verifikasi pembayaran gagal') . ']')),
+            ]);
+
+            return back()->with('warning', "Pesanan {$order->order_code} telah dibatalkan.");
+        });
     }
 
     public function scanPage(): View
@@ -222,7 +276,7 @@ class CashierController extends Controller
 
     public function pollPending(): JsonResponse
     {
-        $pendingQuery = Order::forCashier()->where('status', Order::STATUS_PENDING_PAYMENT);
+        $pendingQuery = Order::forCashier()->today()->where('status', Order::STATUS_PENDING_PAYMENT);
         $pendingCount = $pendingQuery->count();
         $latestPending = $pendingQuery->latest()->first();
 
@@ -233,5 +287,22 @@ class CashierController extends Controller
             'latest_table' => $latestPending?->table_number,
             'latest_amount' => $latestPending?->formatted_total,
         ]);
+    }
+
+    public function orderAlerts(): JsonResponse
+    {
+        $alerts = Order::overdueAlerts();
+
+        return response()->json([
+            'count' => count($alerts),
+            'alerts' => $alerts,
+        ]);
+    }
+
+    public function clearTable(string $tableNumber): RedirectResponse
+    {
+        CafeTable::clearTable($tableNumber);
+
+        return back()->with('success', "Meja {$tableNumber} berhasil dikosongkan.");
     }
 }

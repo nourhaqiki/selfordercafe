@@ -102,6 +102,23 @@
         </div>
     </div>
 
+    {{-- Occupied Tables Quick-Clear Strip --}}
+    @if($occupiedOrders->isNotEmpty())
+        <div class="p-3 bg-white rounded-2xl border border-stone-200 shadow-2xs flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-bold text-stone-600 uppercase tracking-wider mr-1">Meja Terisi ({{ $occupiedOrders->count() }}):</span>
+            @foreach($occupiedOrders as $occOrder)
+                <form action="{{ route('cashier.tables.clear', $occOrder->table_number) }}" method="POST" class="inline-flex">
+                    @csrf
+                    <button type="submit" title="Kosongkan Meja {{ $occOrder->table_number }}"
+                            class="px-2.5 py-1 rounded-xl bg-amber-50 hover:bg-red-50 border border-amber-300 hover:border-red-300 text-amber-900 hover:text-red-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                        <span>Meja {{ $occOrder->table_number }}</span>
+                        <span class="text-[10px] font-extrabold underline">Kosongkan</span>
+                    </button>
+                </form>
+            @endforeach
+        </div>
+    @endif
+
     {{--
         LAYOUT STRATEGY:
         - Mobile/Tablet portrait (< lg): Order list full-width. Clicking a ticket opens a bottom sheet detail panel.
@@ -224,6 +241,14 @@
                             <div class="p-3.5 bg-stone-100 rounded-xl text-center text-xs text-stone-600 font-bold">
                                 Pesanan selesai disajikan pada {{ $selectedOrder->completed_at?->format('H:i') }} WIB.
                             </div>
+                            @if($selectedOrder->status === \App\Models\Order::STATUS_COMPLETED && !$selectedOrder->table_cleared_at && $occupiedOrders->has($selectedOrder->table_number))
+                                <form action="{{ route('cashier.tables.clear', $selectedOrder->table_number) }}" method="POST">
+                                    @csrf
+                                    <button type="submit" class="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold cursor-pointer">
+                                        Kosongkan Meja {{ $selectedOrder->table_number }} Sekarang
+                                    </button>
+                                </form>
+                            @endif
                         @endif
                     </div>
                 </div>
@@ -396,6 +421,14 @@
                                 <div class="p-3.5 bg-stone-100 rounded-xl text-center text-xs text-stone-600 font-bold">
                                     Pesanan selesai disajikan pada {{ $selectedOrder->completed_at?->format('H:i') }} WIB.
                                 </div>
+                                @if($selectedOrder->status === \App\Models\Order::STATUS_COMPLETED && !$selectedOrder->table_cleared_at && $occupiedOrders->has($selectedOrder->table_number))
+                                    <form action="{{ route('cashier.tables.clear', $selectedOrder->table_number) }}" method="POST">
+                                        @csrf
+                                        <button type="submit" class="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold cursor-pointer">
+                                            Kosongkan Meja {{ $selectedOrder->table_number }} Sekarang
+                                        </button>
+                                    </form>
+                                @endif
                             @endif
                         </div>
                     </div>

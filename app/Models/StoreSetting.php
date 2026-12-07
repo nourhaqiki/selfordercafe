@@ -29,5 +29,10 @@ class StoreSetting extends Model
     {
         return static::get('is_order_paused', '0') === '1';
     }
+
+    public static function tableClearMinutes(): int
+    {
+        return max(1, (int) static::get('table_clear_minutes', 45));
+    }
 }
 
