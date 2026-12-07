@@ -112,7 +112,7 @@
     {{-- Signature Hero Highlight Card --}}
     @if($signatureMenu && $activeCategorySlug === 'all' && $searchKeyword === '')
         <article class="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-stone-900 shadow-md group cursor-pointer transition-transform active:scale-[0.99]"
-                 onclick="openModifierModal({{ $signatureMenu->id }}, '{{ addslashes($signatureMenu->name) }}', {{ $signatureMenu->price }}, {{ $signatureMenu->has_spicy_levels ? 'true' : 'false' }}, {{ $signatureMenu->max_spicy_level ?? 8 }})"
+                 onclick="openModifierModal({{ $signatureMenu->id }}, {{ \Illuminate\Support\Js::from($signatureMenu->name) }}, {{ $signatureMenu->price }}, {{ $signatureMenu->has_spicy_levels ? 'true' : 'false' }}, {{ $signatureMenu->max_spicy_level ?? 8 }})"
                  role="button"
                  tabindex="0"
                  aria-label="Pesan hidangan terpopuler {{ $signatureMenu->name }} seharga {{ $signatureMenu->formatted_price }}">
@@ -224,7 +224,7 @@
 
                             <button
                                 type="button"
-                                onclick="openModifierModal({{ $menu->id }}, '{{ addslashes($menu->name) }}', {{ $menu->price }}, {{ $menu->has_spicy_levels ? 'true' : 'false' }}, {{ $menu->max_spicy_level ?? 8 }})"
+                                onclick="openModifierModal({{ $menu->id }}, {{ \Illuminate\Support\Js::from($menu->name) }}, {{ $menu->price }}, {{ $menu->has_spicy_levels ? 'true' : 'false' }}, {{ $menu->max_spicy_level ?? 8 }})"
                                 aria-label="Tambah {{ $menu->name }} ke pesanan meja"
                                 class="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-emerald-700 hover:bg-emerald-800 active:scale-95 text-white
                                        flex items-center justify-center shadow-xs cursor-pointer transition-all shrink-0

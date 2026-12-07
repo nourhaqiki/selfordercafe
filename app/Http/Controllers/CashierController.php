@@ -83,7 +83,7 @@ class CashierController extends Controller
     public function storeDirectOrder(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'table_number' => 'required|string',
+            'table_number' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,10}$/'],
             'customer_name' => 'nullable|string|max:100',
             'payment_method' => 'required|in:cash,qris,debit,transfer',
             'items' => 'required|array|min:1',
@@ -262,13 +262,14 @@ class CashierController extends Controller
 
     public function scanLookup(Request $request): View
     {
-        $code = $request->query('code', '');
+        $code = substr(trim((string) $request->query('code', '')), 0, 255);
         // Extract order code from URL if scanned QR contains full URL
         if (str_contains($code, '/scan/lookup')) {
             parse_str(parse_url($code, PHP_URL_QUERY) ?? '', $params);
-            $code = $params['code'] ?? $code;
+            $code = (string) ($params['code'] ?? $code);
         }
 
+        $code = substr(trim($code), 0, 64);
         $order = Order::with('items')->where('order_code', $code)->firstOrFail();
 
         return view('cashier.scan_result', compact('order'));
@@ -301,6 +302,7 @@ class CashierController extends Controller
 
     public function clearTable(string $tableNumber): RedirectResponse
     {
+        abort_unless(preg_match('/^[A-Za-z0-9_-]{1,10}$/', $tableNumber) === 1, 422);
         CafeTable::clearTable($tableNumber);
 
         return back()->with('success', "Meja {$tableNumber} berhasil dikosongkan.");

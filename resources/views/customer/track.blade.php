@@ -195,6 +195,7 @@
                 @else
                     <form action="{{ route('customer.simulatePay', ['orderCode' => $order->order_code]) }}" method="POST">
                         @csrf
+                        <input type="text" name="_hp_contact" value="" tabindex="-1" autocomplete="off" class="hidden" aria-hidden="true">
                         <button 
                             type="submit" 
                             class="w-full min-h-[48px] py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white text-xs sm:text-sm font-bold cursor-pointer transition-colors flex items-center justify-center gap-2 shadow-xs">
@@ -206,6 +207,7 @@
 
                 <form action="{{ route('customer.cancelOrder', ['orderCode' => $order->order_code]) }}" method="POST" onsubmit="return confirm('Apakah Anda yakin ingin membatalkan pesanan ini?')">
                     @csrf
+                    <input type="text" name="_hp_contact" value="" tabindex="-1" autocomplete="off" class="hidden" aria-hidden="true">
                     <button 
                         type="submit" 
                         class="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-white hover:bg-red-50 text-red-600 hover:text-red-700 border border-red-200 text-xs sm:text-sm font-bold cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-2xs">

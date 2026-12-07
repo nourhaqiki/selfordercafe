@@ -18,19 +18,23 @@ Route::get('/', function () {
 });
 
 Route::get('/order', [CustomerOrderController::class, 'index'])->name('customer.catalog');
-Route::post('/cart/add', [CustomerOrderController::class, 'addToCart'])->name('cart.add');
-Route::post('/cart/update', [CustomerOrderController::class, 'updateCart'])->name('cart.update');
+Route::middleware(['bot.guard', 'throttle:customer-tx'])->group(function () {
+    Route::post('/cart/add', [CustomerOrderController::class, 'addToCart'])->name('cart.add');
+    Route::post('/cart/update', [CustomerOrderController::class, 'updateCart'])->name('cart.update');
+    Route::post('/order/submit', [CustomerOrderController::class, 'storeOrder'])->name('customer.storeOrder');
+    Route::post('/order/simulate-pay/{orderCode}', [CustomerOrderController::class, 'simulateCustomerPay'])->name('customer.simulatePay');
+    Route::post('/order/cancel/{orderCode}', [CustomerOrderController::class, 'cancelOrder'])->name('customer.cancelOrder');
+});
 Route::post('/cart/clear', [CustomerOrderController::class, 'clearCart'])->name('cart.clear');
 Route::get('/order/checkout', [CustomerOrderController::class, 'checkout'])->name('customer.checkout');
-Route::post('/order/submit', [CustomerOrderController::class, 'storeOrder'])->name('customer.storeOrder');
 Route::get('/order/track/{orderCode}', [CustomerOrderController::class, 'track'])->name('customer.track');
-Route::get('/api/order/status/{orderCode}', [CustomerOrderController::class, 'checkStatus'])->name('api.order.status');
-Route::post('/order/simulate-pay/{orderCode}', [CustomerOrderController::class, 'simulateCustomerPay'])->name('customer.simulatePay');
-Route::post('/order/cancel/{orderCode}', [CustomerOrderController::class, 'cancelOrder'])->name('customer.cancelOrder');
+Route::get('/api/order/status/{orderCode}', [CustomerOrderController::class, 'checkStatus'])
+    ->middleware('throttle:api-poll')
+    ->name('api.order.status');
 
 // Authentication Routes for Staff (Kasir & Manager)
 Route::get('/login', [AuthController::class, 'showLoginForm'])->name('login');
-Route::post('/login', [AuthController::class, 'login'])->name('login.submit');
+Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login')->name('login.submit');
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 
 // Cashier Operations Console (Protected: Kasir & Manager)

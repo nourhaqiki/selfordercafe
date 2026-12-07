@@ -15,6 +15,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\View\View;
 
 class CustomerOrderController extends Controller
@@ -125,8 +126,11 @@ class CustomerOrderController extends Controller
         $cart = session('cart', []);
 
         if (isset($cart[$cartKey])) {
-            $cart[$cartKey]['quantity'] += $quantity;
+            $cart[$cartKey]['quantity'] = min(50, $cart[$cartKey]['quantity'] + $quantity);
         } else {
+            if (count($cart) >= 30) {
+                return back()->with('error', 'Maksimal 30 varian item dalam satu keranjang pesanan.');
+            }
             $cart[$cartKey] = [
                 'menu_id' => $menu->id,
                 'name' => $menu->name,
@@ -233,7 +237,12 @@ class CustomerOrderController extends Controller
             $cartCount += $item['quantity'];
         }
 
-        return view('customer.checkout', compact('cart', 'cartTotal', 'cartCount', 'tableNumber'));
+        $nonce = Str::random(16);
+        session(['_tx_challenge' => ['nonce' => $nonce, 'ts' => now()->getTimestampMs()]]);
+        $txSig = hash_hmac('sha256', $nonce, (string) config('app.key'));
+        $humanProof = hash_hmac('sha256', 'human|' . $txSig, (string) config('app.key'));
+
+        return view('customer.checkout', compact('cart', 'cartTotal', 'cartCount', 'tableNumber', 'txSig', 'humanProof'));
     }
 
     public function storeOrder(Request $request): RedirectResponse
@@ -275,14 +284,36 @@ class CustomerOrderController extends Controller
                 }
 
                 $tableNumber = session('table_number', '01');
+                $menuIds = array_unique(array_column($cart, 'menu_id'));
+                $menus = Menu::whereIn('id', $menuIds)->where('is_available', true)->get()->keyBy('id');
+
                 $totalAmount = 0;
+                $verifiedItems = [];
                 foreach ($cart as $item) {
-                    $totalAmount += $item['price'] * $item['quantity'];
+                    $menu = $menus->get($item['menu_id']);
+                    if (!$menu) {
+                        return ['error_redirect' => route('customer.catalog'), 'error' => 'Salah satu menu di keranjang tidak lagi tersedia.'];
+                    }
+                    $qty = max(1, min(50, (int) $item['quantity']));
+                    $maxSpicy = $menu->has_spicy_levels ? max(1, (int) ($menu->max_spicy_level ?? 8)) : 0;
+                    $spicy = max(0, min((int) ($item['spicy_level'] ?? 0), $maxSpicy));
+                    $subtotal = (float) $menu->price * $qty;
+                    $totalAmount += $subtotal;
+
+                    $verifiedItems[] = [
+                        'menu_id' => $menu->id,
+                        'menu_name' => $menu->name,
+                        'price' => $menu->price,
+                        'quantity' => $qty,
+                        'spicy_level' => $spicy,
+                        'notes' => $item['notes'] ?? null,
+                        'subtotal' => $subtotal,
+                    ];
                 }
 
                 $customerName = trim($validated['customer_name'] ?? '');
 
-                $order = DB::transaction(function () use ($validated, $idempotencyKey, $tableNumber, $customerName, $totalAmount, $cart) {
+                $order = DB::transaction(function () use ($validated, $idempotencyKey, $tableNumber, $customerName, $totalAmount, $verifiedItems) {
                     $order = Order::create([
                         'order_code' => Order::generateOrderCode(),
                         'idempotency_key' => $idempotencyKey,
@@ -296,23 +327,14 @@ class CustomerOrderController extends Controller
                         'customer_paid_at' => null,
                     ]);
 
-                    foreach ($cart as $item) {
-                        OrderItem::create([
-                            'order_id' => $order->id,
-                            'menu_id' => $item['menu_id'],
-                            'menu_name' => $item['name'],
-                            'price' => $item['price'],
-                            'quantity' => $item['quantity'],
-                            'spicy_level' => $item['spicy_level'] ?? 0,
-                            'notes' => $item['notes'] ?? null,
-                            'subtotal' => $item['price'] * $item['quantity'],
-                        ]);
+                    foreach ($verifiedItems as $line) {
+                        OrderItem::create(['order_id' => $order->id] + $line);
                     }
 
                     return $order;
                 });
 
-                session()->forget('cart');
+                session()->forget(['cart', '_tx_challenge']);
                 session(['active_order_code' => $order->order_code]);
 
                 return ['order' => $order, 'duplicate' => false];

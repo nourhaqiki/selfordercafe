@@ -31,9 +31,15 @@
     </div>
 
     {{-- Checkout Form --}}
-    <form action="{{ route('customer.storeOrder') }}" method="POST">
+    <form action="{{ route('customer.storeOrder') }}" method="POST" id="customer-checkout-form">
         @csrf
         <input type="hidden" name="_idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
+        <input type="hidden" name="_tx_sig" value="{{ $txSig }}">
+        <input type="hidden" name="_tx_human" id="tx-human-proof" value="" data-proof="{{ $humanProof }}">
+        <div class="hidden" aria-hidden="true">
+            <label for="_hp_contact">Website</label>
+            <input type="text" name="_hp_contact" id="_hp_contact" value="" tabindex="-1" autocomplete="off">
+        </div>
 
         {{-- Single Column on Mobile / Two Columns on Desktop --}}
         <div class="flex flex-col lg:grid lg:grid-cols-12 lg:gap-8 gap-4">
@@ -198,4 +204,18 @@
     </div>
 
 </div>
+
+@push('scripts')
+<script>
+    (() => {
+        const proofEl = document.getElementById('tx-human-proof');
+        const form = document.getElementById('customer-checkout-form');
+        if (!proofEl || !form) return;
+        const markHuman = () => { proofEl.value = proofEl.dataset.proof || ''; };
+        ['pointerdown', 'keydown', 'touchstart', 'input', 'change', 'focusin'].forEach((evt) => {
+            form.addEventListener(evt, markHuman, { once: true, passive: true });
+        });
+    })();
+</script>
+@endpush
 @endsection

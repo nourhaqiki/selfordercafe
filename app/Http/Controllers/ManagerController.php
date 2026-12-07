@@ -103,7 +103,7 @@ class ManagerController extends Controller
             'name' => 'required|string|max:150',
             'description' => 'nullable|string|max:500',
             'price' => 'required|numeric|min:0',
-            'image_url' => 'nullable|url|max:500',
+            'image_url' => 'nullable|url:http,https|max:500',
             'is_available' => 'nullable|boolean',
             'has_spicy_levels' => 'nullable|boolean',
             'max_spicy_level' => 'nullable|integer|min:1|max:20',
@@ -139,7 +139,7 @@ class ManagerController extends Controller
             'name' => 'required|string|max:150',
             'description' => 'nullable|string|max:500',
             'price' => 'required|numeric|min:0',
-            'image_url' => 'nullable|url|max:500',
+            'image_url' => 'nullable|url:http,https|max:500',
             'max_spicy_level' => 'nullable|integer|min:1|max:20',
             'sort_order' => 'nullable|integer',
         ]);

@@ -24,6 +24,20 @@ class CafeSelfOrderTest extends TestCase
             ?? User::factory()->create(['role' => User::ROLE_MANAGER]);
     }
 
+    private function validCheckoutTokens(): array
+    {
+        $checkout = $this->get('/order/checkout');
+        $checkout->assertOk();
+        preg_match('/name="_tx_sig" value="([^"]+)"/', $checkout->getContent(), $sigMatch);
+        preg_match('/data-proof="([^"]+)"/', $checkout->getContent(), $proofMatch);
+        $this->travel(2)->seconds();
+
+        return [
+            '_tx_sig' => $sigMatch[1] ?? '',
+            '_tx_human' => $proofMatch[1] ?? '',
+        ];
+    }
+
     public function test_customer_catalog_renders_successfully(): void
     {
         $this->assertTrue(CafeTable::where('table_number', '05')->where('is_active', true)->exists());
@@ -72,12 +86,18 @@ class CafeSelfOrderTest extends TestCase
         $checkoutResponse->assertSee('Meja Nomor 05');
         $checkoutResponse->assertDontSee('Ganti Meja');
 
+        preg_match('/name="_tx_sig" value="([^"]+)"/', $checkoutResponse->getContent(), $sigMatch);
+        preg_match('/data-proof="([^"]+)"/', $checkoutResponse->getContent(), $proofMatch);
+        $this->travel(2)->seconds();
+
         // Submit order
         $submitResponse = $this->post('/order/submit', [
             'table_number'  => '08',
             'customer_name' => 'Ahmad Dani',
             'payment_method' => 'qris',
             'order_notes'   => 'Jangan pakai sendok plastik',
+            '_tx_sig'       => $sigMatch[1] ?? '',
+            '_tx_human'     => $proofMatch[1] ?? '',
         ]);
 
         $submitResponse->assertRedirect();
@@ -388,12 +408,12 @@ class CafeSelfOrderTest extends TestCase
                 ->post('/cart/add', ['menu_id' => $menu->id, 'quantity' => 1])
                 ->assertRedirect();
 
-            $this->withSession(['table_number' => '05', 'cart' => session('cart')])
-                ->post('/order/submit', [
-                    'customer_name' => 'Test ' . strtoupper($method),
-                    'payment_method' => $method,
-                ])
-                ->assertRedirect();
+            $tokens = $this->validCheckoutTokens();
+
+            $this->post('/order/submit', [
+                'customer_name' => 'Test ' . strtoupper($method),
+                'payment_method' => $method,
+            ] + $tokens)->assertRedirect();
 
             $order = Order::where('customer_name', 'Test ' . strtoupper($method))->latest('id')->first();
             $this->assertNotNull($order);
@@ -860,12 +880,13 @@ class CafeSelfOrderTest extends TestCase
                 ->assertRedirect();
 
             $cart = session('cart');
-            $firstCust = $this->withSession(['table_number' => '05', 'cart' => $cart])
-                ->post('/order/submit', [
-                    'customer_name' => 'Anti Double Customer',
-                    'payment_method' => 'qris',
-                    '_idempotency_key' => $custKey,
-                ]);
+            $tokens = $this->validCheckoutTokens();
+
+            $firstCust = $this->post('/order/submit', [
+                'customer_name' => 'Anti Double Customer',
+                'payment_method' => 'qris',
+                '_idempotency_key' => $custKey,
+            ] + $tokens);
             $firstCust->assertRedirect();
 
             // Even if session still had cart in a race, same idempotency key must NOT create a 2nd order
@@ -874,7 +895,7 @@ class CafeSelfOrderTest extends TestCase
                     'customer_name' => 'Anti Double Customer',
                     'payment_method' => 'qris',
                     '_idempotency_key' => $custKey,
-                ]);
+                ] + $tokens);
             $secondCust->assertRedirect();
 
             $this->assertEquals(1, Order::where('idempotency_key', $custKey)->count());
@@ -939,5 +960,89 @@ class CafeSelfOrderTest extends TestCase
                 Order::whereIn('id', $ids)->delete();
             }
         }
+    }
+
+    public function test_bot_detection_price_integrity_rate_limiting_and_security_headers(): void
+    {
+        $menu = Menu::first();
+
+        // 1. Security headers present on public pages
+        $catalog = $this->get('/order')->assertOk();
+        $catalog->assertHeader('X-Content-Type-Options', 'nosniff');
+        $catalog->assertHeader('X-Frame-Options', 'SAMEORIGIN');
+
+        // 2. Known bot User-Agent blocked on transaction endpoints
+        $this->withHeaders(['User-Agent' => 'curl/8.4.0'])
+            ->post('/cart/add', ['menu_id' => $menu->id, 'quantity' => 1])
+            ->assertForbidden();
+        $this->flushHeaders();
+
+        // 3. Honeypot filled -> blocked as bot
+        $this->withSession(['table_number' => '05'])
+            ->post('/cart/add', [
+                'menu_id' => $menu->id,
+                'quantity' => 1,
+                '_hp_contact' => 'https://spam.example',
+            ])
+            ->assertForbidden();
+
+        // Add valid item for checkout bot-challenge tests
+        $this->withSession(['table_number' => '05'])
+            ->post('/cart/add', ['menu_id' => $menu->id, 'quantity' => 2])
+            ->assertRedirect();
+
+        // 4. Direct POST /order/submit without checkout challenge -> blocked
+        $this->post('/order/submit', ['payment_method' => 'qris'])->assertForbidden();
+
+        // 5. Sub-human speed (< 1 second after checkout load) -> blocked
+        $checkout = $this->get('/order/checkout')->assertOk();
+        preg_match('/name="_tx_sig" value="([^"]+)"/', $checkout->getContent(), $sigMatch);
+        preg_match('/data-proof="([^"]+)"/', $checkout->getContent(), $proofMatch);
+
+        $this->post('/order/submit', [
+            'payment_method' => 'qris',
+            '_tx_sig' => $sigMatch[1] ?? '',
+            '_tx_human' => $proofMatch[1] ?? '',
+        ])->assertForbidden();
+
+        // 6. Missing human interaction proof even after 2s -> blocked
+        $this->travel(2)->seconds();
+        $this->post('/order/submit', [
+            'payment_method' => 'qris',
+            '_tx_sig' => $sigMatch[1] ?? '',
+            '_tx_human' => 'forged',
+        ])->assertForbidden();
+
+        // 7. Forged cart price in session is ignored; authoritative DB price is enforced
+        $tamperedCart = session('cart');
+        foreach ($tamperedCart as $k => $v) {
+            $tamperedCart[$k]['price'] = 1; // attacker tries Rp 1
+        }
+        $this->withSession(['cart' => $tamperedCart])->post('/order/submit', [
+            'customer_name' => 'Price Integrity Check',
+            'payment_method' => 'qris',
+            '_tx_sig' => $sigMatch[1] ?? '',
+            '_tx_human' => $proofMatch[1] ?? '',
+        ])->assertRedirect();
+
+        $created = Order::where('customer_name', 'Price Integrity Check')->latest('id')->first();
+        $this->assertNotNull($created);
+        $this->assertEquals((float) $menu->price * 2, (float) $created->total_amount);
+
+        $created->items()->delete();
+        $created->delete();
+        $this->travelBack();
+
+        // 8. Brute-force login protection (5 attempts/min -> 6th returns 429)
+        for ($i = 0; $i < 5; $i++) {
+            $this->post('/login', [
+                'email' => 'attacker@example.com',
+                'password' => 'wrongpass',
+            ])->assertRedirect();
+        }
+        $this->post('/login', [
+            'email' => 'attacker@example.com',
+            'password' => 'wrongpass',
+        ])->assertStatus(429);
     }
 }
