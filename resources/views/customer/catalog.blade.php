@@ -117,12 +117,11 @@
                  tabindex="0"
                  aria-label="Pesan hidangan terpopuler {{ $signatureMenu->name }} seharga {{ $signatureMenu->formatted_price }}">
             <div class="relative w-full aspect-[16/8] sm:aspect-[16/7] md:aspect-[21/9] overflow-hidden">
-                <img
-                    src="{{ $signatureMenu->image_url }}"
-                    alt="{{ $signatureMenu->name }}"
-                    width="900" height="400"
-                    loading="eager"
-                    class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                @include('partials.menu-media', [
+                    'menu' => $signatureMenu,
+                    'loading' => 'eager',
+                    'class' => 'w-full h-full object-cover group-hover:scale-105 transition-transform duration-300',
+                ])
                 <div class="absolute inset-0 bg-gradient-to-t from-stone-950 via-stone-900/40 to-transparent"></div>
 
                 {{-- Badges --}}
@@ -177,15 +176,12 @@
         <div class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5 md:gap-4">
             @foreach($menus as $menu)
                 <article class="flex flex-col bg-white rounded-2xl sm:rounded-3xl overflow-hidden shadow-xs border border-stone-200/80 hover:border-emerald-300 hover:shadow-md transition-all duration-200 group">
-                    {{-- Food Image: Perfect square aspect ratio --}}
+                    {{-- Food Photo / Video: Perfect square aspect ratio --}}
                     <div class="relative w-full aspect-square bg-stone-100 overflow-hidden">
-                        <img
-                            src="{{ $menu->image_url }}"
-                            alt="{{ $menu->name }}"
-                            width="400" height="400"
-                            loading="lazy"
-                            decoding="async"
-                            class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                        @include('partials.menu-media', [
+                            'menu' => $menu,
+                            'class' => 'w-full h-full object-cover group-hover:scale-105 transition-transform duration-300',
+                        ])
 
                         {{-- Spicy Badge --}}
                         @if($menu->has_spicy_levels)

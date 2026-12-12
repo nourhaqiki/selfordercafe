@@ -47,6 +47,10 @@
                            class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap {{ request()->routeIs('manager.cashier.monitor') ? 'bg-emerald-800 text-white' : 'text-stone-400 hover:text-white hover:bg-stone-800' }}">
                             Pantau Kasir
                         </a>
+                        <a href="{{ route('manager.settings.index') }}"
+                           class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap {{ request()->routeIs('manager.settings.*') ? 'bg-emerald-800 text-white' : 'text-stone-300 hover:text-white hover:bg-stone-800' }}">
+                            Pengaturan
+                        </a>
                     </nav>
                 </div>
 
@@ -106,6 +110,10 @@
                 <a href="{{ route('manager.cashier.monitor') }}"
                    class="px-3 py-2 rounded-md text-xs font-bold whitespace-nowrap min-h-[36px] flex items-center {{ request()->routeIs('manager.cashier.monitor') ? 'bg-emerald-800 text-white' : 'text-stone-400 hover:text-white hover:bg-stone-800' }}">
                     Kasir
+                </a>
+                <a href="{{ route('manager.settings.index') }}"
+                   class="px-3 py-2 rounded-md text-xs font-bold whitespace-nowrap min-h-[36px] flex items-center {{ request()->routeIs('manager.settings.*') ? 'bg-emerald-800 text-white' : 'text-stone-400 hover:text-white hover:bg-stone-800' }}">
+                    Pengaturan
                 </a>
             </div>
         </div>

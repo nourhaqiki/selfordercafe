@@ -34,18 +34,18 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5">
-                <a href="{{ route('manager.reports.download', ['range' => 'today']) }}"
-                   class="px-3 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs">
+                <button type="button" onclick="openDownloadModal('today', 'Laporan Harian (Hari Ini)')"
+                        class="px-3 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer">
                     <span>Unduh Harian</span>
-                </a>
-                <a href="{{ route('manager.reports.download', ['range' => 'week']) }}"
-                   class="px-3 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs">
+                </button>
+                <button type="button" onclick="openDownloadModal('week', 'Laporan Mingguan (7 Hari)')"
+                        class="px-3 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer">
                     <span>Unduh Mingguan</span>
-                </a>
-                <a href="{{ route('manager.reports.download', ['range' => 'month']) }}"
-                   class="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs">
+                </button>
+                <button type="button" onclick="openDownloadModal('month', 'Laporan Bulanan (30 Hari)')"
+                        class="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer">
                     <span>Unduh Bulanan</span>
-                </a>
+                </button>
             </div>
         </div>
     </div>
@@ -64,22 +64,22 @@
 
     <!-- Summary Metrics -->
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <!-- Total Revenue -->
+        <!-- Total Revenue (Completed Only) -->
         <div class="p-5 bg-white rounded-2xl border border-stone-200 shadow-2xs">
             <span class="text-xs font-bold text-stone-500 uppercase tracking-wider block">Total Omzet Bersih</span>
             <span class="text-2xl font-black text-stone-900 tracking-tight mt-1 block">
                 Rp {{ number_format($totalRevenue, 0, ',', '.') }}
             </span>
-            <span class="text-xs text-emerald-700 font-semibold mt-1 block">Status terbayar & tervalidasi</span>
+            <span class="text-xs text-emerald-700 font-semibold mt-1 block">{{ $totalTransactions }} transaksi sudah selesai</span>
         </div>
 
-        <!-- Total Transactions -->
-        <div class="p-5 bg-white rounded-2xl border border-stone-200 shadow-2xs">
-            <span class="text-xs font-bold text-stone-500 uppercase tracking-wider block">Total Transaksi</span>
-            <span class="text-2xl font-black text-stone-900 tracking-tight mt-1 block">
-                {{ $totalTransactions }} Transaksi
+        <!-- Temporary / Unresolved Revenue -->
+        <div class="p-5 bg-white rounded-2xl border {{ $pendingRevenue > 0 ? 'border-amber-300 bg-amber-50/40' : 'border-stone-200' }} shadow-2xs">
+            <span class="text-xs font-bold text-amber-900 uppercase tracking-wider block">Omzet Pendapatan Sementara</span>
+            <span class="text-2xl font-black text-amber-950 tracking-tight mt-1 block">
+                Rp {{ number_format($pendingRevenue, 0, ',', '.') }}
             </span>
-            <span class="text-xs text-stone-400 mt-1 block">Volume tiket meja cafe</span>
+            <span class="text-xs text-amber-800 font-semibold mt-1 block">{{ $unresolvedCount }} belum selesai (belum masuk pendapatan)</span>
         </div>
 
         <!-- Average Ticket Size -->
@@ -88,11 +88,11 @@
             <span class="text-2xl font-black text-stone-900 tracking-tight mt-1 block">
                 Rp {{ $totalTransactions > 0 ? number_format($totalRevenue / $totalTransactions, 0, ',', '.') : '0' }}
             </span>
-            <span class="text-xs text-stone-400 mt-1 block">Rata-rata belanja per meja</span>
+            <span class="text-xs text-stone-400 mt-1 block">Rata-rata transaksi selesai</span>
         </div>
 
         <!-- Order Completion Status -->
-        <div class="p-5 bg-white rounded-2xl border {{ $unresolvedCount > 0 ? 'border-amber-300 bg-amber-50/40' : 'border-stone-200' }} shadow-2xs">
+        <div class="p-5 bg-white rounded-2xl border border-stone-200 shadow-2xs">
             <span class="text-xs font-bold text-stone-500 uppercase tracking-wider block">Penyelesaian Pesanan</span>
             <div class="mt-1.5 flex items-baseline gap-3">
                 <span class="text-lg font-black text-emerald-800">{{ $completedCount }} Selesai</span>
@@ -103,6 +103,12 @@
             <span class="text-xs text-stone-500 mt-1 block">Rekap status pesanan periode ini</span>
         </div>
     </div>
+
+    <!-- Payment & Product Sales Charts -->
+    @include('partials.sales-charts', [
+        'paymentBreakdown' => $paymentBreakdown,
+        'productSales' => $productSales,
+    ])
 
     <!-- Payment Methods Breakdown Cards -->
     <div class="bg-white rounded-2xl border border-stone-200 p-5 shadow-2xs space-y-4">
@@ -180,7 +186,7 @@
                                     </span>
                                 @else
                                     <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
-                                        Belum Terselesaikan ({{ $ord->status_label }})
+                                        Belum Terselesaikan ({{ $ord->status_label }}) &bull; Omzet Sementara
                                     </span>
                                 @endif
                             </td>
@@ -205,5 +211,85 @@
     </div>
 
 </div>
+
+{{-- Download Format Pop-up Modal (.CSV or .XLSX) --}}
+<div id="download-format-modal"
+     class="hidden fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="download-modal-title">
+    <div class="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-sm overflow-hidden">
+        <div class="px-5 py-4 bg-stone-900 text-white flex items-center justify-between">
+            <div>
+                <h3 id="download-modal-title" class="text-sm font-extrabold">Pilih Format File Laporan</h3>
+                <p id="download-modal-period" class="text-[11px] text-emerald-400 font-semibold mt-0.5"></p>
+            </div>
+            <button type="button" onclick="closeDownloadModal()" aria-label="Tutup pop-up"
+                    class="text-stone-400 hover:text-white p-1 rounded-lg cursor-pointer">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+
+        <div class="p-5 space-y-2.5">
+            <a id="download-csv-link"
+               href="{{ route('manager.reports.download', ['range' => $range, 'format' => 'csv'], false) }}"
+               download
+               onclick="setTimeout(closeDownloadModal, 250)"
+               class="w-full p-3.5 rounded-xl border border-stone-200 hover:border-stone-900 bg-stone-50 hover:bg-stone-100 flex items-center justify-between transition-colors">
+                <div>
+                    <span class="block text-sm font-extrabold text-stone-900">Download Format .CSV</span>
+                    <span class="block text-[11px] text-stone-500">Ringan, universal untuk semua aplikasi</span>
+                </div>
+                <span class="px-2.5 py-1 rounded-lg bg-stone-900 text-white text-[10px] font-black">.CSV</span>
+            </a>
+
+            <a id="download-xlsx-link"
+               href="{{ route('manager.reports.download', ['range' => $range, 'format' => 'xlsx'], false) }}"
+               download
+               onclick="setTimeout(closeDownloadModal, 250)"
+               class="w-full p-3.5 rounded-xl border border-emerald-200 hover:border-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 flex items-center justify-between transition-colors">
+                <div>
+                    <span class="block text-sm font-extrabold text-emerald-950">Download Format .XLSX</span>
+                    <span class="block text-[11px] text-emerald-700">Workbook Microsoft Excel rapi per kolom</span>
+                </div>
+                <span class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[10px] font-black">.XLSX</span>
+            </a>
+
+            <button type="button" onclick="closeDownloadModal()"
+                    class="w-full mt-2 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer">
+                Batal
+            </button>
+        </div>
+    </div>
+</div>
+
+@push('scripts')
+<script>
+    const downloadBaseUrl = window.location.pathname.replace(/\/+$/, '') + '/download';
+    const downloadModal = document.getElementById('download-format-modal');
+
+    window.openDownloadModal = function (range, label) {
+        const periodEl = document.getElementById('download-modal-period');
+        const csvLink = document.getElementById('download-csv-link');
+        const xlsxLink = document.getElementById('download-xlsx-link');
+        if (periodEl) periodEl.textContent = label;
+        if (csvLink) csvLink.href = `${downloadBaseUrl}?range=${encodeURIComponent(range)}&format=csv`;
+        if (xlsxLink) xlsxLink.href = `${downloadBaseUrl}?range=${encodeURIComponent(range)}&format=xlsx`;
+        downloadModal?.classList.remove('hidden');
+    };
+
+    window.closeDownloadModal = function () {
+        downloadModal?.classList.add('hidden');
+    };
+
+    downloadModal?.addEventListener('click', (e) => {
+        if (e.target === downloadModal) window.closeDownloadModal();
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.closeDownloadModal();
+    });
+</script>
+@endpush
 @endsection
 

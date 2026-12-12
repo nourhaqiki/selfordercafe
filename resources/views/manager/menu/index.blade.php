@@ -69,10 +69,12 @@
                             <!-- Image & Name -->
                             <td class="py-3 px-4">
                                 <div class="flex items-center gap-3">
-                                    <img 
-                                        src="{{ $menu->image_url }}" 
-                                        alt="{{ $menu->name }}" 
-                                        class="w-12 h-12 rounded-lg object-cover bg-stone-100 border border-stone-200 shrink-0" />
+                                    <div class="w-12 h-12 rounded-lg overflow-hidden bg-stone-100 border border-stone-200 shrink-0">
+                                        @include('partials.menu-media', [
+                                            'menu' => $menu,
+                                            'class' => 'w-full h-full object-cover',
+                                        ])
+                                    </div>
                                     <div>
                                         <div class="flex items-center gap-1.5">
                                             <span class="font-bold text-stone-900 text-sm">{{ $menu->name }}</span>

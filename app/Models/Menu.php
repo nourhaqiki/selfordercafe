@@ -17,6 +17,7 @@ class Menu extends Model
         'description',
         'price',
         'image_url',
+        'media_type',
         'is_available',
         'has_spicy_levels',
         'max_spicy_level',
@@ -36,6 +37,11 @@ class Menu extends Model
     public function category(): BelongsTo
     {
         return $this->belongsTo(Category::class);
+    }
+
+    public function isVideo(): bool
+    {
+        return $this->media_type === 'video';
     }
 
     public function getFormattedPriceAttribute(): string

@@ -120,6 +120,12 @@
         </a>
     </div>
 
+    <!-- Payment & Product Sales Charts -->
+    @include('partials.sales-charts', [
+        'paymentBreakdown' => $todayPaymentBreakdown,
+        'productSales' => $topItems,
+    ])
+
     <!-- Two-Column Content: Top Selling Dishes & Recent Orders -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
         

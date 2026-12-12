@@ -84,4 +84,8 @@ Route::prefix('manager')->name('manager.')->middleware(['auth', 'role:manager'])
     Route::get('/reports/download', [ManagerController::class, 'downloadReport'])->name('reports.download');
     // Manager monitor cashier with manager header
     Route::get('/cashier/monitor', [ManagerController::class, 'monitorCashier'])->name('cashier.monitor');
+
+    // Settings
+    Route::get('/settings', [ManagerController::class, 'settingsIndex'])->name('settings.index');
+    Route::post('/settings', [ManagerController::class, 'settingsUpdate'])->name('settings.update');
 });

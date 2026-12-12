@@ -16,7 +16,7 @@
     <div class="p-6 bg-white rounded-2xl border border-stone-200 shadow-2xs">
         <h2 class="text-lg font-bold text-stone-900 pb-3 border-b border-stone-100">Ubah Data Menu</h2>
 
-        <form action="{{ route('manager.menu.update', ['id' => $menu->id]) }}" method="POST" class="mt-5 space-y-4">
+        <form action="{{ route('manager.menu.update', ['id' => $menu->id]) }}" method="POST" enctype="multipart/form-data" class="mt-5 space-y-4">
             @csrf
             @method('PUT')
 
@@ -71,16 +71,8 @@
                     class="w-full px-3.5 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-700 resize-none">{{ old('description', $menu->description) }}</textarea>
             </div>
 
-            <!-- Image URL -->
-            <div>
-                <label for="image_url" class="block text-xs font-bold text-stone-700 uppercase mb-1">URL Gambar Produk</label>
-                <input 
-                    type="url" 
-                    name="image_url" 
-                    id="image_url" 
-                    value="{{ old('image_url', $menu->image_url) }}" 
-                    class="w-full px-3.5 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-700" />
-            </div>
+            <!-- Photo or Video Upload / URL -->
+            @include('partials.menu-media-input', ['menu' => $menu])
 
             <!-- Checkbox Options -->
             <div class="pt-2 border-t border-stone-100 space-y-2.5">

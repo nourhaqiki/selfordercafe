@@ -8,6 +8,8 @@ use App\Models\Menu;
 use App\Models\Order;
 use App\Models\StoreSetting;
 use App\Models\User;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class CafeSelfOrderTest extends TestCase
@@ -1044,5 +1046,269 @@ class CafeSelfOrderTest extends TestCase
             'email' => 'attacker@example.com',
             'password' => 'wrongpass',
         ])->assertStatus(429);
+    }
+
+    public function test_manager_dashboard_and_reports_render_colorful_payment_and_product_charts(): void
+    {
+        $manager = $this->managerUser();
+        $menu = Menu::first();
+
+        $order = Order::create([
+            'order_code' => 'ORD-CHART-' . uniqid(),
+            'table_number' => '05',
+            'customer_name' => 'Chart Test Customer',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'qris',
+            'total_amount' => 50000,
+            'paid_at' => now(),
+            'preparing_at' => now(),
+            'completed_at' => now(),
+        ]);
+        \App\Models\OrderItem::create([
+            'order_id' => $order->id,
+            'menu_id' => $menu->id,
+            'menu_name' => $menu->name,
+            'price' => 25000,
+            'quantity' => 2,
+            'spicy_level' => 1,
+            'subtotal' => 50000,
+        ]);
+
+        try {
+            $this->actingAs($manager)->get('/manager')
+                ->assertOk()
+                ->assertSee('Grafik Pembayaran')
+                ->assertSee('Grafik Penjualan Produk')
+                ->assertSee('stroke="#10b981"', false)
+                ->assertSee($menu->name);
+
+            $this->actingAs($manager)->get('/manager/reports?range=today')
+                ->assertOk()
+                ->assertSee('Grafik Pembayaran')
+                ->assertSee('Grafik Penjualan Produk')
+                ->assertSee('stroke="#10b981"', false)
+                ->assertSee('background-color: #10b981', false)
+                ->assertSee($menu->name);
+        } finally {
+            $order->items()->delete();
+            $order->delete();
+        }
+    }
+
+    public function test_manager_can_upload_photo_and_video_for_menu_and_clean_up_on_delete(): void
+    {
+        Storage::fake('public');
+        $manager = $this->managerUser();
+        $category = Category::first();
+
+        $pngBytes = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+        $photoFile = UploadedFile::fake()->createWithContent('menu-photo.png', $pngBytes);
+
+        // 1. Reject invalid file type
+        $this->actingAs($manager)->post('/manager/menus', [
+            'category_id' => $category->id,
+            'name' => 'Menu File Invalid',
+            'price' => 15000,
+            'media_file' => UploadedFile::fake()->createWithContent('bad.txt', 'hello world'),
+        ])->assertSessionHasErrors('media_file');
+
+        // 2. Upload photo on create
+        $this->actingAs($manager)->post('/manager/menus', [
+            'category_id' => $category->id,
+            'name' => 'Menu Upload Media Test',
+            'price' => 22000,
+            'is_available' => '1',
+            'media_file' => $photoFile,
+        ])->assertRedirect('/manager/menus');
+
+        $menu = Menu::where('name', 'Menu Upload Media Test')->latest('id')->firstOrFail();
+        $this->assertEquals('image', $menu->media_type);
+        $this->assertStringStartsWith('/storage/menus/', $menu->image_url);
+        $oldStoragePath = substr($menu->image_url, strlen('/storage/'));
+        Storage::disk('public')->assertExists($oldStoragePath);
+
+        $this->get('/order')->assertOk()->assertSee($menu->image_url);
+
+        // 3. Update with MP4 video -> deletes old photo, stores video, renders <video>
+        $mp4Bytes = "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
+        $videoFile = UploadedFile::fake()->createWithContent('menu-promo.mp4', $mp4Bytes);
+
+        $this->actingAs($manager)->put("/manager/menus/{$menu->id}", [
+            'category_id' => $category->id,
+            'name' => 'Menu Upload Media Test',
+            'price' => 22000,
+            'is_available' => '1',
+            'media_file' => $videoFile,
+        ])->assertRedirect('/manager/menus');
+
+        $menu->refresh();
+        $this->assertEquals('video', $menu->media_type);
+        $this->assertStringStartsWith('/storage/menus/', $menu->image_url);
+        $newStoragePath = substr($menu->image_url, strlen('/storage/'));
+        Storage::disk('public')->assertMissing($oldStoragePath);
+        Storage::disk('public')->assertExists($newStoragePath);
+
+        $this->get('/order')->assertOk()->assertSee('<video', false)->assertSee($menu->image_url);
+        $this->actingAs($manager)->get('/manager/menus')->assertOk()->assertSee('<video', false);
+
+        // 4. Delete menu cleans up uploaded file
+        $this->actingAs($manager)->delete("/manager/menus/{$menu->id}")->assertRedirect('/manager/menus');
+        Storage::disk('public')->assertMissing($newStoragePath);
+    }
+
+    public function test_manager_can_choose_csv_or_xlsx_in_report_download_popup(): void
+    {
+        $manager = $this->managerUser();
+
+        $order = Order::create([
+            'order_code' => 'ORD-XLSX-' . uniqid(),
+            'table_number' => '05',
+            'customer_name' => 'Excel Test',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'qris',
+            'total_amount' => 33000,
+            'paid_at' => now(),
+            'completed_at' => now(),
+        ]);
+
+        try {
+            // Reports page renders the pop-up modal with CSV & XLSX options
+            $this->actingAs($manager)->get('/manager/reports?range=today')
+                ->assertOk()
+                ->assertSee('download-format-modal')
+                ->assertSee('Download Format .CSV')
+                ->assertSee('Download Format .XLSX');
+
+            // XLSX download returns valid OOXML zip containing worksheet XML and order code
+            $xlsxRes = $this->actingAs($manager)->get('/manager/reports/download?range=today&format=xlsx');
+            $xlsxRes->assertOk();
+            $xlsxRes->assertHeader('content-disposition', 'attachment; filename=laporan-harian-' . now()->format('Y-m-d') . '.xlsx');
+            $binary = $xlsxRes->streamedContent();
+
+            $tmp = tempnam(sys_get_temp_dir(), 'test_xlsx_');
+            file_put_contents($tmp, $binary);
+            $zip = new \ZipArchive();
+            $this->assertTrue($zip->open($tmp) === true);
+            $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $zip->close();
+            @unlink($tmp);
+
+            $this->assertNotFalse($sheetXml);
+            $this->assertStringContainsString($order->order_code, $sheetXml);
+            $this->assertStringContainsString('Sudah Terselesaikan', $sheetXml);
+        } finally {
+            $order->delete();
+        }
+    }
+
+    public function test_manager_can_view_and_update_store_settings(): void
+    {
+        $cashier = $this->cashierUser();
+        $manager = $this->managerUser();
+
+        $orig = [
+            'cafe_name' => StoreSetting::get('cafe_name'),
+            'store_address' => StoreSetting::get('store_address'),
+            'wifi_ssid' => StoreSetting::get('wifi_ssid'),
+            'wifi_pass' => StoreSetting::get('wifi_pass'),
+            'table_clear_minutes' => StoreSetting::get('table_clear_minutes'),
+            'is_order_paused' => StoreSetting::get('is_order_paused'),
+        ];
+
+        try {
+            $this->actingAs($cashier)->get('/manager/settings')->assertRedirect('/cashier');
+
+            $this->actingAs($manager)->get('/manager/settings')
+                ->assertOk()
+                ->assertSee('Pengaturan Cafe');
+
+            $this->actingAs($manager)->post('/manager/settings', [
+                'cafe_name' => 'Kopi Nusantara Test',
+                'store_address' => 'Jl. Pengaturan No. 9',
+                'wifi_ssid' => 'CafeWiFi99',
+                'wifi_pass' => 'rahasia99',
+                'table_clear_minutes' => 30,
+                'is_order_paused' => '1',
+            ])->assertRedirect();
+
+            $this->assertEquals('Kopi Nusantara Test', StoreSetting::get('cafe_name'));
+            $this->assertEquals('Jl. Pengaturan No. 9', StoreSetting::get('store_address'));
+            $this->assertEquals('CafeWiFi99', StoreSetting::get('wifi_ssid'));
+            $this->assertEquals('rahasia99', StoreSetting::get('wifi_pass'));
+            $this->assertEquals(30, StoreSetting::tableClearMinutes());
+            $this->assertTrue(StoreSetting::isOrderPaused());
+        } finally {
+            foreach ($orig as $k => $v) {
+                if ($v !== null) {
+                    StoreSetting::set($k, $v);
+                } else {
+                    StoreSetting::where('key', $k)->delete();
+                }
+            }
+        }
+    }
+
+    public function test_unresolved_orders_go_to_temporary_revenue_and_not_net_revenue_in_reports_and_downloads(): void
+    {
+        $manager = $this->managerUser();
+        $tomorrow = now()->addDay(); // isolated date check via range? No, use today and check exact ViewData!
+
+        $completed = Order::create([
+            'order_code' => 'ORD-REV-DONE-' . uniqid(),
+            'table_number' => '05',
+            'customer_name' => 'Sudah Selesai',
+            'status' => Order::STATUS_COMPLETED,
+            'payment_method' => 'cash',
+            'total_amount' => 40000,
+            'paid_at' => now(),
+            'completed_at' => now(),
+        ]);
+
+        $unresolved = Order::create([
+            'order_code' => 'ORD-REV-TEMP-' . uniqid(),
+            'table_number' => '06',
+            'customer_name' => 'Belum Selesai',
+            'status' => Order::STATUS_PREPARING,
+            'payment_method' => 'qris',
+            'total_amount' => 77000,
+            'paid_at' => now(),
+            'preparing_at' => now(),
+        ]);
+
+        try {
+            $res = $this->actingAs($manager)->get('/manager/reports?range=today');
+            $res->assertOk()
+                ->assertSee('Omzet Pendapatan Sementara')
+                ->assertSee('Log Riwayat Transaksi');
+
+            $viewData = $res->viewData('totalRevenue');
+            $pendingData = $res->viewData('pendingRevenue');
+
+            // Unresolved order (77,000) is in pendingRevenue and excluded from totalRevenue
+            $completedOnlySum = (float) Order::where('created_at', '>=', \Carbon\Carbon::today())
+                ->where('status', Order::STATUS_COMPLETED)
+                ->sum('total_amount');
+            $unresolvedOnlySum = (float) Order::where('created_at', '>=', \Carbon\Carbon::today())
+                ->whereIn('status', [Order::STATUS_PENDING_PAYMENT, Order::STATUS_PAID, Order::STATUS_PREPARING])
+                ->sum('total_amount');
+
+            $this->assertEquals($completedOnlySum, $viewData);
+            $this->assertEquals($unresolvedOnlySum, $pendingData);
+            $this->assertGreaterThanOrEqual(77000, $pendingData);
+
+            // Download CSV separates completed revenue vs temporary revenue
+            $csv = $this->actingAs($manager)->get('/manager/reports/download?range=today&format=csv')
+                ->assertOk()
+                ->streamedContent();
+
+            $this->assertStringContainsString('Total Omzet Bersih / Selesai (Rp)', $csv);
+            $this->assertStringContainsString('Omzet Pendapatan Sementara - Belum Selesai (Rp)', $csv);
+            $this->assertStringContainsString('DETAIL TRANSAKSI SELESAI (MASUK PENDAPATAN)', $csv);
+            $this->assertStringContainsString('DETAIL PESANAN BELUM TERSELESAIKAN / DIBATALKAN (OMZET SEMENTARA - TIDAK MASUK PENDAPATAN)', $csv);
+            $this->assertStringContainsString($completed->order_code, $csv);
+            $this->assertStringContainsString($unresolved->order_code, $csv);
+        } finally {
+            Order::whereIn('id', [$completed->id, $unresolved->id])->delete();
+        }
     }
 }

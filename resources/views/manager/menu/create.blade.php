@@ -16,7 +16,7 @@
     <div class="p-6 bg-white rounded-2xl border border-stone-200 shadow-2xs">
         <h2 class="text-lg font-bold text-stone-900 pb-3 border-b border-stone-100">Tambah Hidangan Baru</h2>
 
-        <form action="{{ route('manager.menu.store') }}" method="POST" class="mt-5 space-y-4">
+        <form action="{{ route('manager.menu.store') }}" method="POST" enctype="multipart/form-data" class="mt-5 space-y-4">
             @csrf
 
             <!-- Name -->
@@ -74,18 +74,11 @@
                     class="w-full px-3.5 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-700 resize-none">{{ old('description') }}</textarea>
             </div>
 
-            <!-- Image URL -->
-            <div>
-                <label for="image_url" class="block text-xs font-bold text-stone-700 uppercase mb-1">URL Gambar Produk</label>
-                <input 
-                    type="url" 
-                    name="image_url" 
-                    id="image_url" 
-                    value="{{ old('image_url', 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?w=500&auto=format&fit=crop&q=80') }}" 
-                    placeholder="https://..." 
-                    class="w-full px-3.5 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-700" />
-                <p class="text-[11px] text-stone-400 mt-1">Gunakan URL foto makanan rasio 4:3 berkualitas tajam.</p>
-            </div>
+            <!-- Photo or Video Upload / URL -->
+            @include('partials.menu-media-input', [
+                'menu' => null,
+                'defaultUrl' => 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?w=500&auto=format&fit=crop&q=80',
+            ])
 
             <!-- Checkbox Options -->
             <div class="pt-2 border-t border-stone-100 space-y-2.5">
